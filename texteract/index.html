@@ -222,6 +222,9 @@ dialog hr{border:0;border-top:1px solid var(--line);margin:14px 0}
 #texweb-velo .tw-small{color:#777;font-size:12.5px;margin-top:26px}
 #texweb-velo a,.twacc a{color:#aaa}
 .twacc{color:#777;font-size:12px;margin:12px 0 0}
+body:not(.twloc) .twl,body.twloc .twg,body.twloc #dgimp,body.twloc #expmenu [data-f=pdf]{display:none!important}
+#texweb-velo .tw-loc{background:none;color:#d9a441;border:1px solid #6b5a2e;border-radius:6px;padding:9px 20px;margin-top:12px;font:15px system-ui,sans-serif;cursor:pointer}
+#texweb-velo .tw-locinfo{margin-top:10px}
 .trow{position:relative;padding-right:26px!important}
 .trow .tw.off{visibility:hidden}
 .trow .wc{display:none}
@@ -371,7 +374,7 @@ textarea.stitle{resize:none;overflow:hidden;line-height:1.3;padding:0;flex:1 1 2
 </head>
 <body>
 <div id="texsplash"></div>
-<script src="config.js?v=cb95f959de"></script><script>window.TEX_WEB_V="cb95f959de";</script><script src="texweb.js?v=cb95f959de"></script>
+<script src="config.js?v=91c512e452"></script><script>window.TEX_WEB_V="91c512e452";</script><script src="texweb.js?v=91c512e452"></script>
 <script>
 function texLogoHTML(){ return '<div class="texlogo"><canvas width="240" height="240"></canvas><div class="texname">texteract</div></div>'; }
 function texLogo(cv){
@@ -1458,12 +1461,12 @@ function parseDocId(s){ s=(s||'').trim(); const m=s.match(/\/d\/([a-zA-Z0-9_-]{1
 async function showConnect(){
   let files=[], tolti=[]; try{ files=await gs('api_list'); tolti=await gs('api_list',true); }catch(e){ toast('List not available: '+e.message); }
   const cur=conn&&conn.name;
-  showDlg(`<h3>Texts</h3><p>Each text is a file in the <b>Texteract</b> folder of your Google Drive.</p><div class="row" style="gap:6px"><input type="text" id="twlink" placeholder="Open a Google Doc: paste its link here" style="flex:1"><button class="btn pri" id="twlinkgo">Open</button></div><hr>`+
+  showDlg(`<h3>Texts</h3><p class="twg">Each text is a file in the <b>Texteract</b> folder of your Google Drive.</p><p class="twl">Each text is kept in this browser. Download it as a .json file to keep a copy, or export it to DOCX.</p><div class="row twg" style="gap:6px"><input type="text" id="twlink" placeholder="Open a Google Doc: paste its link here" style="flex:1"><button class="btn pri" id="twlinkgo">Open</button></div><hr>`+
     `<div class="flist">`+(files.length?files.map(f=>`<div class="frow"><button class="btn fopen" data-n="${esc(f.name)}" style="display:block;flex:1;text-align:left;margin:4px 0${f.name===cur?';border-color:var(--accent)':''}">${esc(f.title)} <span style="color:var(--faint);float:right">${esc(f.mtime)}</span></button>${f.name===cur?'<span class="fx"></span>':`<button class="ib fx" data-x="${esc(f.name)}" title="Remove from the list (the file stays in Drive)">×</button>`}</div>`).join(''):'<p>No texts yet.</p>')+`</div>`+
     (tolti.length?`<details class="ftolti"><summary>Texts removed from the list (${tolti.length})</summary>`+tolti.map(f=>`<div class="frow"><span class="ftt">${esc(f.title)} <span style="color:var(--faint)">${esc(f.mtime)}</span></span><button class="btn sm" data-r="${esc(f.name)}">Restore</button></div>`).join('')+`</details>`:'')+`<hr>`+
     ``+(cur?(conn.gdoc?`<p>«${esc(conn.title||cur)}» is linked to <a href="${esc(conn.gdoc)}" target="_blank" rel="noopener">Google Doc</a>: it syncs by itself. <button class="btn" id="gdoff">Unlink</button></p><hr>`
-      :`<p>Link «${esc(conn.title||cur)}» to a Google Doc in the usual form (titles as a numbered list, text in the footnotes): from then on the Doc and Texteract stay the same. The text takes the content of the Doc; the current one is kept in a copy.</p><input type="text" id="gdurl" placeholder="Paste the link of the Google Doc, or leave empty to choose it"><div class="row"><button class="btn" id="gdlink">Link to the Doc</button></div><hr>`):'')+`<input type="text" id="docnew" placeholder="Title of the new text">`+
-    `<div class="row"><button class="btn pri" id="dgnew">Create the text</button><button class="btn" id="dgimp" title="Open a Texteract .json file from your Drive, for example one written on another machine: it is copied into the Texteract folder">Import from Drive…</button><button class="btn" id="dgclose">Close</button></div><p class="twacc">Signed in with Google · <a href="#" id="twesci">Sign out</a> · <a href="privacy/" target="_blank">Privacy</a></p>`,
+      :`<p class="twg">Link «${esc(conn.title||cur)}» to a Google Doc in the usual form (titles as a numbered list, text in the footnotes): from then on the Doc and Texteract stay the same. The text takes the content of the Doc; the current one is kept in a copy.</p><input type="text" id="gdurl" class="twg" placeholder="Paste the link of the Google Doc, or leave empty to choose it"><div class="row twg"><button class="btn" id="gdlink">Link to the Doc</button></div><hr>`):'')+`<input type="text" id="docnew" placeholder="Title of the new text">`+
+    `<div class="row"><button class="btn pri" id="dgnew">Create the text</button><button class="btn" id="dgimp" title="Open a Texteract .json file from your Drive, for example one written on another machine: it is copied into the Texteract folder">Import from Drive…</button><button class="btn" id="dgclose">Close</button></div><div class="row"><button class="btn" id="twdown" title="Save the open text as a .json file on this computer">Download .json</button><button class="btn" id="twup" title="Open a Texteract .json file from this computer">Open from this computer…</button></div><p class="twacc twg">Signed in with Google · <a href="#" id="twesci">Sign out</a> · <a href="privacy/" target="_blank">Privacy</a></p><p class="twacc twl">Working without Google: your texts stay in this browser. <a href="#" id="twgoogle">Sign in with Google</a> to keep them in Drive and link Google Docs (open your downloaded files there with «Open from this computer»). · <a href="privacy/" target="_blank">Privacy</a></p>`,
   d=>{
     d.querySelector('#dgclose').onclick=closeDlg;
     const gl=d.querySelector('#gdlink'); if(gl) gl.onclick=async()=>{ const incollato=d.querySelector('#gdurl').value.trim(); closeDlg(); let u=null; try{ u=incollato ? ((await TEXWEB.API.accessoDoc(incollato))||{}).id : await TEXWEB.API.scegliDoc(); }catch(e){ toast('Google Doc: '+e.message); } if(!u) return;
@@ -1483,6 +1486,9 @@ async function showConnect(){
     d.querySelector('#dgnew').onclick=mk;
     const twl=async()=>{ const v=d.querySelector('#twlink').value.trim(); if(!v) return; closeDlg(); if(conn) flushSave(); setStatus('busy','Opening the Doc…'); try{ const n=await TEXWEB.API.apriDaLink(v); if(n){ await loadDoc(n); toast('Google Doc opened: the text stays linked to it.'); } else setStatus('',''); }catch(e){ setStatus('err','Error'); toast('Google Doc: '+e.message); } };
     d.querySelector('#twlinkgo').onclick=twl; d.querySelector('#twlink').onkeydown=ev=>{ if(ev.key==='Enter'){ ev.preventDefault(); twl(); } };
+    d.querySelector('#twgoogle').onclick=e=>{ e.preventDefault(); flushSave(); setTimeout(()=>TEXWEB.API.passaAGoogle(),800); };
+    const tdw=d.querySelector('#twdown'); if(!conn) tdw.hidden=true; tdw.onclick=async()=>{ try{ clearTimeout(saveTimer); await doSave(false); toast('Downloaded: '+await TEXWEB.API.scaricaFile(conn.name)); }catch(e){ toast('Download: '+e.message); } };
+    d.querySelector('#twup').onclick=async()=>{ closeDlg(); try{ if(conn) flushSave(); const n=await TEXWEB.API.apriFileLocale(); if(n){ await loadDoc(n); toast('Text opened.'); } }catch(e){ toast('Open: '+e.message); } };
     d.querySelector('#twesci').onclick=e=>{ e.preventDefault(); flushSave(); setTimeout(()=>TEXWEB.API.esci(),800); };
     d.querySelector('#dgimp').onclick=async()=>{ closeDlg(); try{ if(conn) flushSave(); const n=await TEXWEB.API.importa(); if(n){ await loadDoc(n); toast('Text imported into the Texteract folder.'); } }catch(e){ toast('Import: '+e.message); } };
     d.querySelector('#docnew').onkeydown=ev=>{ if(ev.key==='Enter'){ ev.preventDefault(); mk(); } };

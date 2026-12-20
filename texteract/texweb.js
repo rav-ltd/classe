@@ -10,6 +10,10 @@
   const cache = {};               // name -> {id, dati (contenuto del file), revision}
   let codaScritture = Promise.resolve(), inAttesa = 0, ultima = null, errore = null;
   let sbloccaPronto; const pronto = new Promise(r => sbloccaPronto = r);
+  // modo «locale» (RAV, 21/12: «alla prima schermata proponi di provare senza google docs, in tal caso crei il tuo
+  // file e poi lo salvi in locale o lo esporti»): i testi stanno nel browser (localStorage), si scaricano come .json
+  // o si esportano in DOCX; niente Drive, niente Doc, niente PDF (lo fa Google).
+  let modo = localStorage.getItem(LS('modo')) || '';
 
   /* ---------------- accesso a Google ---------------- */
   function caricaScript(src) {
@@ -62,11 +66,14 @@
         <li>Export to PDF or DOCX; autocorrect for French, Italian and English accents.</li>
       </ul>
       <button class="tw-go">${gia ? 'Continue with Google' : 'Sign in with Google'}</button>
+      <div><button class="tw-loc">Try without Google</button></div>
+      <p class="tw-small tw-locinfo">Without Google your texts stay in this browser: you can download them as a file, open them again later, and export them to DOCX.</p>
       ${errMsg ? `<p class="tw-err">${errMsg}</p>` : ''}
       <p class="tw-small">Made by Raffaele Alberto Ventura with Claude · <a href="privacy/">Privacy</a></p></div>`);
     try { if (typeof texLogo === 'function') texLogo(v.querySelector('canvas')); } catch (e) { }
+    v.querySelector('.tw-loc').onclick = () => { modo = 'locale'; localStorage.setItem(LS('modo'), 'locale'); document.body.classList.add('twloc'); togliVelo(); sbloccaPronto(); };
     v.querySelector('.tw-go').onclick = async () => {
-      try { await chiediToken(gia ? '' : 'consent'); togliVelo(); sbloccaPronto(); }
+      try { await chiediToken(gia ? '' : 'consent'); modo = 'google'; localStorage.setItem(LS('modo'), 'google'); togliVelo(); sbloccaPronto(); }
       catch (e) { accoglienza(esc(e.message)); }
     };
   }
@@ -325,25 +332,120 @@
     },
     async esci() {
       try { if (token) google.accounts.oauth2.revoke(token, () => { }); } catch (e) { }
-      token = null; sessionStorage.removeItem(LS('tok')); localStorage.removeItem(LS('connesso')); location.reload();
+      token = null; sessionStorage.removeItem(LS('tok')); localStorage.removeItem(LS('connesso')); localStorage.removeItem(LS('modo')); location.reload();
     }
   };
 
+  /* ---------------- modo locale: i testi nel browser ---------------- */
+  const LK = n => LS('loc.' + n);
+  const locNomi = () => Object.keys(localStorage).filter(k => k.startsWith(LS('loc.'))).map(k => k.slice(LS('loc.').length));
+  const locLeggi = n => { try { return JSON.parse(localStorage.getItem(LK(n)) || 'null'); } catch (e) { return null; } };
+  function locScrivi(n, dati) {
+    const rev = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    try { localStorage.setItem(LK(n), JSON.stringify({ dati, rev })); }
+    catch (e) { throw new Error('The browser storage is full: download your texts as files and remove some from the list.'); }
+    ultima = new Date(); return rev;
+  }
+  const soloGoogle = () => Promise.reject(new Error('This needs Google: sign in with Google from the File window.'));
+  const LOC = {
+    async bootstrap() { setTimeout(() => py('pronto').catch(() => { }), 3000); return { file: localStorage.getItem(LS('ultimo')), remoto: false, ia: { on: false }, dati: 'this browser' }; },
+    async list(tutti) {
+      const n = nascosti();
+      return locNomi().map(name => { const x = locLeggi(name) || {}; const d = x.dati || {}; return { name, title: d.title || name, salvato: d.salvato || '' }; })
+        .filter(f => tutti ? n.has(f.name) : !n.has(f.name)).sort((a, b) => b.salvato.localeCompare(a.salvato))
+        .map(f => ({ name: f.name, title: f.title, mtime: f.salvato ? dataBreve(f.salvato + 'Z') : '' }));
+    },
+    nascondi: (...a) => API.nascondi(...a),
+    async create(title) {
+      title = String(title || '').trim() || 'Senza titolo';
+      const base = title.replace(/[\\/\x00]+/g, '-').replace(/^[ .]+|[ .]+$/g, '').slice(0, 80) || 'Senza titolo';
+      const nomi = new Set(locNomi()); let nome = base, k = 2;
+      while (nomi.has(nome)) nome = `${base} (${k++})`;
+      return { name: nome, title };
+    },
+    async load(name) {
+      const x = locLeggi(name); if (!x) throw new Error('The text «' + name + '» is not in this browser.');
+      localStorage.setItem(LS('ultimo'), name);
+      const d = x.dati;
+      return { project: d.project || { sections: [] }, tabLevel: d.tabLevel || 0, revision: x.rev, title: d.title || name, name, doc: null, gdoc: null };
+    },
+    async save(name, project, baseRevision, opts) {
+      opts = opts || {};
+      const x = locLeggi(name), vecchio = (x && x.dati) || {};
+      if (x && baseRevision && x.rev !== baseRevision) return { conflict: true, revision: x.rev };
+      const d = { v: 1, title: opts.title || vecchio.title || name, tabLevel: opts.tabLevel || 0, doc: null, project, salvato: new Date().toISOString().slice(0, 19) };
+      const rev = locScrivi(name, d); localStorage.setItem(LS('ultimo'), name);
+      return { ok: true, revision: rev };
+    },
+    async sync() { return { su: { ok: true }, giu: { ok: true } }; },
+    async syncStato() { return { remoto: false }; },
+    batteria: () => API.batteria(),
+    spegni: () => API.spegni(),
+    async esporta(name, formato) {
+      if (formato !== 'docx') throw new Error('PDF is made by Google: sign in with Google, or export to DOCX.');
+      const x = locLeggi(name); if (!x) throw new Error('No text open.');
+      const titolo = (x.dati.project && x.dati.project.titolo) || x.dati.title || name;
+      const b = await py('esporta', '', JSON.stringify(x.dati.project || {}), titolo, 'docx');
+      scarica(b, name + '.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+      return { ok: true, file: name + '.docx', drive: null };
+    },
+    async docSync() { return { collegato: false }; },
+    docCollega: soloGoogle, docScollega: soloGoogle, scegliDoc: soloGoogle, accessoDoc: soloGoogle, apriDaLink: soloGoogle, importa: soloGoogle
+  };
+
+  /* ---------------- file su questo computer (tutti e due i modi) ---------------- */
+  async function datiPerFile(name) {
+    if (modo === 'locale') { const x = locLeggi(name); if (!x) throw new Error('No text open.'); return x.dati; }
+    await codaScritture; const c = await datiAttuali(name); const d = { ...c.dati }; delete d.gdocs; return d;
+  }
+  API.scaricaFile = async name => {
+    const d = await datiPerFile(name);
+    scarica(new TextEncoder().encode(JSON.stringify(d, null, 1)), name + '.json', 'application/json');
+    return name + '.json';
+  };
+  API.apriFileLocale = () => new Promise((ok, ko) => {
+    const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.json,application/json';
+    inp.onchange = async () => {
+      const f = inp.files && inp.files[0]; if (!f) return ok(null);
+      try {
+        let dati; try { dati = JSON.parse(await f.text()); } catch (e) { throw new Error('This file is not a Texteract text.'); }
+        if (!dati || !dati.project) throw new Error('This file is not a Texteract text.');
+        delete dati.gdocs;
+        const c = await TEXWEB.chiama('api_create', [dati.title || f.name.replace(/\.json$/i, '')]);
+        dati.title = dati.title || c.title;
+        if (modo === 'locale') locScrivi(c.name, dati);
+        else await inCoda(async () => { const w = await scriviFile(c.name, dati, null); cache[c.name] = { id: w.id, dati, revision: w.revision }; });
+        ok(c.name);
+      } catch (e) { ko(e); }
+    };
+    inp.click();
+  });
+  API.passaAGoogle = () => { localStorage.setItem(LS('modo'), 'google'); location.reload(); };
+  API.modo = () => modo;
+
   window.TEXWEB = {
     API,
-    chiama(fn, args) {
-      const f = API[fn.replace(/^api_/, '')];
+    async chiama(fn, args) {
+      await pronto;                       // il modo (Google o locale) si sa solo dopo la prima schermata
+      const k = fn.replace(/^api_/, '');
+      const f = (modo === 'locale' && LOC[k]) || API[k];
       if (!f) return Promise.reject(new Error('Not available in the web version.'));
-      return f(...args);
+      const r = await f(...args);
+      if (k === 'bootstrap' && !r.file && window.texSplashVia) window.texSplashVia();   // nessun testo da caricare: via il logo
+      return r;
     }
   };
   const noai = () => document.body && document.body.classList.add('noai');   // niente IA nella versione web
   document.body ? noai() : document.addEventListener('DOMContentLoaded', noai);
   window.addEventListener('beforeunload', e => { if (inAttesa) { e.preventDefault(); e.returnValue = ''; } });
 
+  const segnaLoc = () => document.body && document.body.classList.toggle('twloc', modo === 'locale');
+  document.body ? segnaLoc() : document.addEventListener('DOMContentLoaded', segnaLoc);
+  if (modo === 'locale') sbloccaPronto();
   gisPronto.then(() => {
+    if (modo === 'locale') return;
     if (token) sbloccaPronto();
     else if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => accoglienza());
     else accoglienza();
-  }, e => { velo(`<div class="tw-box"><h1>Texteract</h1><p class="tw-err">Google sign-in could not be loaded. Check the connection and reload the page.</p></div>`); });
+  }, e => { if (modo === 'locale') return; velo(`<div class="tw-box"><h1>Texteract</h1><p class="tw-err">Google sign-in could not be loaded. Check the connection and reload the page.</p></div>`); });
 })();
