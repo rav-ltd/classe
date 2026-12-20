@@ -160,14 +160,15 @@
 
   /* ---------------- Picker ---------------- */
   let pickerPronto = null;
-  function picker(tipo) {
+  function picker(tipo, fileId) {
     if (!pickerPronto) pickerPronto = caricaScript('https://apis.google.com/js/api.js').then(() => new Promise(ok => gapi.load('picker', ok)));
     return pickerPronto.then(() => tok()).then(t => new Promise(ok => {
       const P = google.picker;
-      const vista = tipo === 'doc' ? new P.DocsView(P.ViewId.DOCUMENTS).setMode(P.DocsViewMode.LIST)
+      const vista = fileId ? new P.DocsView(P.ViewId.DOCS).setFileIds(fileId).setMode(P.DocsViewMode.LIST)
+        : tipo === 'doc' ? new P.DocsView(P.ViewId.DOCUMENTS).setMode(P.DocsViewMode.LIST)
         : new P.DocsView(P.ViewId.DOCS).setMimeTypes('application/json').setMode(P.DocsViewMode.LIST);
       new P.PickerBuilder().addView(vista).setOAuthToken(t).setDeveloperKey(C.apiKey).setAppId(C.appId)
-        .setTitle(tipo === 'doc' ? 'Choose the Google Doc to link' : 'Choose a Texteract file (.json)')
+        .setTitle(fileId ? 'Allow Texteract to open this Doc: select it and click Select' : tipo === 'doc' ? 'Choose the Google Doc to link' : 'Choose a Texteract file (.json)')
         .setCallback(d => { if (d.action === P.Action.PICKED) ok(d.docs[0]); else if (d.action === P.Action.CANCEL) ok(null); })
         .build().setVisible(true);
     }));
@@ -282,6 +283,34 @@
       if (r.cambiato) { d.project = r.project; d.salvato = new Date().toISOString().slice(0, 19); }
       await inCoda(async () => { const w = await scriviFile(name, d, att.id); cache[name] = { id: w.id, dati: d, revision: w.revision }; });
       return { cambiato: !!r.cambiato, project: r.project, revision: cache[name].revision, ora: ora(), scritto: r.scritto };
+    },
+    // link incollato (RAV, 21/12: «permetti di aprire google docs da link copiato»). Con drive.file Texteract apre
+    // un Doc solo se è suo o se è stato scelto nel selettore: se il Doc non è ancora autorizzato, il selettore si apre
+    // su quel solo Doc (setFileIds) e basta un clic su «Select».
+    async accessoDoc(link) {
+      const s = String(link || '').trim();
+      const m = s.match(/\/d\/([A-Za-z0-9_-]{20,})/) || s.match(/[?&]id=([A-Za-z0-9_-]{20,})/) || s.match(/^([A-Za-z0-9_-]{20,})$/);
+      if (!m) throw new Error('This is not a Google Doc link.');
+      const id = m[1];
+      const prova = () => g('GET', `${D}/${id}?fields=id,name,mimeType`);
+      let f; try { f = await prova(); } catch (e) {
+        if (/offline/.test(e.message)) throw e;
+        const p = await picker('doc', id);
+        if (!p) return null;
+        if (p.id !== id) throw new Error('A different file was selected.');
+        f = await prova();
+      }
+      if (f.mimeType !== 'application/vnd.google-apps.document') throw new Error('The link is not a Google Doc.');
+      return { id, name: f.name };
+    },
+    async apriDaLink(link) {             // un testo nuovo, con il nome del Doc, collegato al Doc
+      const a = await API.accessoDoc(link); if (!a) return null;
+      const nome = (await API.create(a.name)).name;
+      const d = { v: 1, title: a.name, tabLevel: 0, doc: null, project: { sections: [] }, salvato: new Date().toISOString().slice(0, 19) };
+      await inCoda(async () => { const w = await scriviFile(nome, d, null); cache[nome] = { id: w.id, dati: d, revision: w.revision }; });
+      try { await API.docCollega(nome, a.id); }
+      catch (e) { try { await g('DELETE', `${D}/${cache[nome].id}`); } catch (e2) { } delete cache[nome]; throw e; }
+      return nome;
     },
     async scegliDoc() { const f = await picker('doc'); return f ? f.id : null; },
     async importa() {                     // un .json di Texteract scelto nel Drive (per esempio dalla cartella del Mac) diventa un testo qui
