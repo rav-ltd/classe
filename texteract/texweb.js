@@ -1,0 +1,320 @@
+/* Texteract web (rav.ltd/texteract): l'interfaccia è la stessa dell'app del Mac; questo file prende il posto di
+   server.py. I testi sono file JSON nella cartella «Texteract» del Drive di chi usa la pagina; l'accesso è con
+   l'ambito drive.file (solo i file creati da Texteract o scelti nel selettore di Google). Il ponte con i Google Doc
+   e l'Export girano in un Web Worker con Pyodide e gli stessi gdocs.py e docx.py del Mac (worker.js, ponte.py). */
+(function () {
+  const C = window.TEX_WEB, V = window.TEX_WEB_V || '';
+  const LS = k => 'texweb.' + k;
+  let token = null, scade = 0, tokenClient = null, attesaToken = null;
+  let cartella = null, copie = null;
+  const cache = {};               // name -> {id, dati (contenuto del file), revision}
+  let codaScritture = Promise.resolve(), inAttesa = 0, ultima = null, errore = null;
+  let sbloccaPronto; const pronto = new Promise(r => sbloccaPronto = r);
+
+  /* ---------------- accesso a Google ---------------- */
+  function caricaScript(src) {
+    return new Promise((ok, ko) => { const s = document.createElement('script'); s.src = src; s.async = true; s.onload = ok; s.onerror = () => ko(new Error('Could not load ' + src)); document.head.appendChild(s); });
+  }
+  const gisPronto = caricaScript('https://accounts.google.com/gsi/client').then(() => {
+    tokenClient = google.accounts.oauth2.initTokenClient({
+      client_id: C.clientId, scope: C.scope, callback: r => {
+        const a = attesaToken; attesaToken = null;
+        if (r.error || !r.access_token) { a && a.ko(new Error(r.error_description || r.error || 'access refused')); return; }
+        if (!google.accounts.oauth2.hasGrantedAllScopes(r, C.scope)) { a && a.ko(new Error('Drive access was not granted.')); return; }
+        token = r.access_token; scade = Date.now() + (r.expires_in || 3599) * 1000;
+        sessionStorage.setItem(LS('tok'), JSON.stringify({ token, scade }));
+        localStorage.setItem(LS('connesso'), '1');
+        a && a.ok(token);
+      },
+      error_callback: e => { const a = attesaToken; attesaToken = null; a && a.ko(new Error(e && e.type === 'popup_closed' ? 'The Google window was closed.' : (e && e.message) || 'Google sign-in failed.')); }
+    });
+  });
+  function chiediToken(prompt) {      // da chiamare dentro un clic: apre la finestra di Google
+    return new Promise((ok, ko) => { attesaToken = { ok, ko }; tokenClient.requestAccessToken({ prompt }); });
+  }
+  try { const t = JSON.parse(sessionStorage.getItem(LS('tok')) || 'null'); if (t && t.scade > Date.now() + 120000) { token = t.token; scade = t.scade; } } catch (e) { }
+
+  async function tok() {
+    if (token && Date.now() < scade - 60000) return token;
+    await pronto;                    // se scaduto: velo «Continue» e un clic dell'utente
+    if (token && Date.now() < scade - 60000) return token;
+    await chiediDiNuovo();
+    return token;
+  }
+
+  function velo(html) {
+    let v = document.getElementById('texweb-velo');
+    if (!v) { v = document.createElement('div'); v.id = 'texweb-velo'; document.body.appendChild(v); }
+    v.innerHTML = html; v.hidden = false; return v;
+  }
+  function togliVelo() { const v = document.getElementById('texweb-velo'); if (v) v.hidden = true; }
+
+  function accoglienza(errMsg) {
+    const gia = localStorage.getItem(LS('connesso'));
+    const v = velo(`<div class="tw-box">
+      <canvas width="150" height="150" class="tw-logo"></canvas>
+      <h1>Texteract</h1>
+      <p class="tw-sub">A writing desk for long texts: an outline on the left, the text of each section on the right, and a live bridge with Google Docs.</p>
+      <ul>
+        <li>Your texts are files in a <b>Texteract</b> folder of your Google Drive.</li>
+        <li>Texteract only sees the files it creates and the Google Docs you choose: nothing else in your Drive.</li>
+        <li>Link a Doc whose titles are a numbered list and whose section texts are footnotes: Texteract and the Doc stay the same.</li>
+        <li>Export to PDF or DOCX; autocorrect for French, Italian and English accents.</li>
+      </ul>
+      <button class="tw-go">${gia ? 'Continue with Google' : 'Sign in with Google'}</button>
+      ${errMsg ? `<p class="tw-err">${errMsg}</p>` : ''}
+      <p class="tw-small">Made by Raffaele Alberto Ventura with Claude · <a href="privacy/">Privacy</a></p></div>`);
+    try { if (typeof texLogo === 'function') texLogo(v.querySelector('canvas')); } catch (e) { }
+    v.querySelector('.tw-go').onclick = async () => {
+      try { await chiediToken(gia ? '' : 'consent'); togliVelo(); sbloccaPronto(); }
+      catch (e) { accoglienza(esc(e.message)); }
+    };
+  }
+  function chiediDiNuovo() {
+    return new Promise(ok => {
+      const v = velo(`<div class="tw-box"><h1>Texteract</h1><p class="tw-sub">The Google session has expired. Your text is safe in this window.</p><button class="tw-go">Continue with Google</button></div>`);
+      v.querySelector('.tw-go').onclick = async () => { try { await chiediToken(''); togliVelo(); ok(); } catch (e) { } };
+    });
+  }
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+  /* ---------------- Drive ---------------- */
+  async function g(metodo, url, corpo, opz = {}) {
+    const t = await tok();
+    const h = { Authorization: 'Bearer ' + t };
+    if (corpo !== undefined && !(corpo instanceof Blob) && typeof corpo !== 'string') { corpo = JSON.stringify(corpo); h['Content-Type'] = 'application/json'; }
+    if (opz.ctype) h['Content-Type'] = opz.ctype;
+    let r;
+    try { r = await fetch(url, { method: metodo, headers: h, body: corpo }); }
+    catch (e) { throw new Error('offline'); }
+    if (r.status === 401) { token = null; sessionStorage.removeItem(LS('tok')); return g(metodo, url, corpo, opz); }
+    if (!r.ok) { let m = ''; try { m = (await r.json()).error.message; } catch (e) { } throw new Error('Drive ' + r.status + (m ? ': ' + m : '')); }
+    if (opz.testo) return r.text();
+    return r.status === 204 ? {} : r.json();
+  }
+  const D = 'https://www.googleapis.com/drive/v3/files', U = 'https://www.googleapis.com/upload/drive/v3/files';
+  const q = s => encodeURIComponent(s);
+
+  async function trovaCartella(nome, madre) {
+    const k = LS('cart.' + (madre || 'root') + '.' + nome);
+    const id = localStorage.getItem(k);
+    if (id) { try { const f = await g('GET', `${D}/${id}?fields=id,trashed`); if (!f.trashed) return id; } catch (e) { } }
+    const cond = `name='${nome}' and mimeType='application/vnd.google-apps.folder' and trashed=false` + (madre ? ` and '${madre}' in parents` : ` and 'root' in parents`);
+    const l = await g('GET', `${D}?q=${q(cond)}&fields=files(id)&spaces=drive`);
+    let nid = l.files && l.files[0] && l.files[0].id;
+    if (!nid) nid = (await g('POST', `${D}?fields=id`, { name: nome, mimeType: 'application/vnd.google-apps.folder', parents: madre ? [madre] : ['root'] })).id;
+    localStorage.setItem(k, nid); return nid;
+  }
+  async function cart() { if (!cartella) cartella = await trovaCartella('Texteract'); return cartella; }
+  async function cartCopie() { if (!copie) copie = await trovaCartella('Copie', await cart()); return copie; }
+
+  async function elenco() {
+    const c = await cart();
+    const l = await g('GET', `${D}?q=${q(`'${c}' in parents and trashed=false and mimeType='application/json'`)}&fields=files(id,name,modifiedTime,version,appProperties)&orderBy=modifiedTime desc&pageSize=500&spaces=drive`);
+    return (l.files || []).filter(f => f.name.endsWith('.json')).map(f => ({ id: f.id, name: f.name.slice(0, -5), title: (f.appProperties && f.appProperties.titolo) || f.name.slice(0, -5), mtime: f.modifiedTime, version: f.version }));
+  }
+  async function idDi(name) {
+    if (cache[name] && cache[name].id) return cache[name].id;
+    const f = (await elenco()).find(x => x.name === name);
+    return f ? f.id : null;
+  }
+  async function leggiFile(id) {
+    const [meta, testo] = await Promise.all([g('GET', `${D}/${id}?fields=appProperties,version`), g('GET', `${D}/${id}?alt=media`, undefined, { testo: true })]);
+    let dati = {}; try { dati = JSON.parse(testo); } catch (e) { }
+    return { dati, revision: revDi(meta) };
+  }
+  // revisione: un contrassegno scritto da Texteract nelle proprietà del file, nella stessa richiesta del contenuto
+  // (la «version» del Drive cresce anche dopo, da sola, e darebbe falsi conflitti)
+  const revDi = m => (m.appProperties && m.appProperties.rev) || ('v' + m.version);
+  async function scriviFile(name, dati, id) {
+    const corpo = JSON.stringify(dati, null, 1);
+    const rev = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    const meta = { appProperties: { titolo: String(dati.title || name).slice(0, 100), rev, texteract: '1' } };
+    if (!id) Object.assign(meta, { name: name + '.json', mimeType: 'application/json', parents: [await cart()] });
+    const b = 'texweb' + Date.now();
+    const multi = `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${b}\r\nContent-Type: application/json\r\n\r\n${corpo}\r\n--${b}--`;
+    const r = await g(id ? 'PATCH' : 'POST', `${U}${id ? '/' + id : ''}?uploadType=multipart&fields=id`, multi, { ctype: 'multipart/related; boundary=' + b });
+    return { id: r.id, revision: rev };
+  }
+  async function copia(name, etichetta, dati) {
+    try {
+      const d = new Date(), p = n => String(n).padStart(2, '0');
+      const nome = `${name} ${etichetta} ${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.json`;
+      const meta = { name: nome, mimeType: 'application/json', parents: [await cartCopie()] };
+      const b = 'texweb' + Date.now();
+      await g('POST', `${U}?uploadType=multipart&fields=id`, `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${b}\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(dati, null, 1)}\r\n--${b}--`, { ctype: 'multipart/related; boundary=' + b });
+    } catch (e) { console.warn('copia', e); }
+  }
+  function inCoda(f) {                  // le scritture sul Drive una alla volta, nell'ordine
+    inAttesa++;
+    const p = codaScritture.then(f);
+    codaScritture = p.then(() => { inAttesa--; ultima = new Date(); errore = null; }, e => { inAttesa--; errore = e.message; });
+    return p;
+  }
+  async function datiAttuali(name) {
+    if (!cache[name]) { const id = await idDi(name); if (!id) throw new Error('The text «' + name + '» is not in Drive.'); const r = await leggiFile(id); cache[name] = { id, ...r }; }
+    return cache[name];
+  }
+  const hm = d => String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  const ora = () => hm(new Date());
+
+  /* ---------------- Picker ---------------- */
+  let pickerPronto = null;
+  function picker(tipo) {
+    if (!pickerPronto) pickerPronto = caricaScript('https://apis.google.com/js/api.js').then(() => new Promise(ok => gapi.load('picker', ok)));
+    return pickerPronto.then(() => tok()).then(t => new Promise(ok => {
+      const P = google.picker;
+      const vista = tipo === 'doc' ? new P.DocsView(P.ViewId.DOCUMENTS).setMode(P.DocsViewMode.LIST)
+        : new P.DocsView(P.ViewId.DOCS).setMimeTypes('application/json').setMode(P.DocsViewMode.LIST);
+      new P.PickerBuilder().addView(vista).setOAuthToken(t).setDeveloperKey(C.apiKey).setAppId(C.appId)
+        .setTitle(tipo === 'doc' ? 'Choose the Google Doc to link' : 'Choose a Texteract file (.json)')
+        .setCallback(d => { if (d.action === P.Action.PICKED) ok(d.docs[0]); else if (d.action === P.Action.CANCEL) ok(null); })
+        .build().setVisible(true);
+    }));
+  }
+
+  /* ---------------- il Worker con Pyodide ---------------- */
+  let worker = null, wid = 0; const wAttese = {};
+  function py(fn, ...args) {
+    if (!worker) {
+      worker = new Worker('worker.js?v=' + V);
+      worker.onmessage = e => { const a = wAttese[e.data.id]; delete wAttese[e.data.id]; if (!a) return; e.data.error !== undefined ? a.ko(new Error(e.data.error)) : a.ok(e.data.ok); };
+      worker.onerror = e => { Object.values(wAttese).forEach(a => a.ko(new Error('Python worker: ' + (e.message || 'error')))); };
+    }
+    return new Promise((ok, ko) => { const id = ++wid; wAttese[id] = { ok, ko }; worker.postMessage({ id, fn, args }); });
+  }
+  function scarica(byte, nome, tipo) {
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([byte], { type: tipo })); a.download = nome;
+    document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+  }
+
+  /* ---------------- le funzioni di server.py ---------------- */
+  const nascosti = () => { try { return new Set(JSON.parse(localStorage.getItem(LS('nascosti')) || '[]')); } catch (e) { return new Set(); } };
+  const dataBreve = iso => { const d = new Date(iso), p = n => String(n).padStart(2, '0'); return `${p(d.getDate())}/${p(d.getMonth() + 1)} ${p(d.getHours())}:${p(d.getMinutes())}`; };
+
+  const API = {
+    async bootstrap() {
+      await pronto; await cart();
+      setTimeout(() => py('pronto').catch(() => { }), 3000);     // scalda Pyodide in sottofondo
+      return { file: localStorage.getItem(LS('ultimo')), remoto: true, ia: { on: false }, dati: 'Drive › Texteract' };
+    },
+    async list(tutti) {
+      const n = nascosti();
+      return (await elenco()).filter(f => tutti ? n.has(f.name) : !n.has(f.name)).map(f => ({ name: f.name, title: f.title, mtime: dataBreve(f.mtime) }));
+    },
+    async nascondi(name, togli = true) { const n = nascosti(); togli ? n.add(name) : n.delete(name); localStorage.setItem(LS('nascosti'), JSON.stringify([...n])); return true; },
+    async create(title) {
+      title = String(title || '').trim() || 'Senza titolo';
+      const base = title.replace(/[\\/\x00]+/g, '-').replace(/^[ .]+|[ .]+$/g, '').slice(0, 80) || 'Senza titolo';
+      const nomi = new Set((await elenco()).map(f => f.name)); let nome = base, k = 2;
+      while (nomi.has(nome)) nome = `${base} (${k++})`;
+      return { name: nome, title };
+    },
+    async load(name) {
+      const id = await idDi(name); if (!id) throw new Error('The text «' + name + '» is not in Drive.');
+      const r = await leggiFile(id); cache[name] = { id, ...r };
+      localStorage.setItem(LS('ultimo'), name);
+      const d = r.dati;
+      return { project: d.project || { sections: [] }, tabLevel: d.tabLevel || 0, revision: r.revision, title: d.title || name, name, doc: d.doc || null, gdoc: d.gdocs ? d.gdocs.url : null };
+    },
+    save(name, project, baseRevision, opts) {
+      opts = opts || {};
+      return inCoda(async () => {
+        const c = cache[name];
+        let id = c ? c.id : await idDi(name), vecchio = c ? c.dati : {};
+        if (id && baseRevision) {
+          const m = await g('GET', `${D}/${id}?fields=appProperties,version`);
+          if (revDi(m) !== String(baseRevision)) { return { conflict: true, revision: revDi(m) }; }
+        }
+        if (id && opts.backup) await copia(name, 'backup', vecchio);
+        const d = { v: 1, title: opts.title || vecchio.title || name, tabLevel: opts.tabLevel || 0, doc: vecchio.doc || null, project, salvato: new Date().toISOString().slice(0, 19) };
+        if (vecchio.gdocs) d.gdocs = vecchio.gdocs;
+        const r = await scriviFile(name, d, id);
+        cache[name] = { id: r.id, dati: d, revision: r.revision };
+        localStorage.setItem(LS('ultimo'), name);
+        return { ok: true, revision: r.revision };
+      });
+    },
+    async sync() { await codaScritture; return { su: { ok: true }, giu: { ok: true } }; },
+    async syncStato() { return { remoto: true, coda: inAttesa, ultima: ultima && hm(ultima), errore }; },
+    async batteria() {
+      try { const b = await navigator.getBattery(); if (b.charging && b.level === 1 && b.chargingTime === 0 && b.dischargingTime === Infinity) return null;
+        return { carica: Math.round(b.level * 100), stato: b.charging ? (b.level >= 1 ? 'Full' : 'Charging') : 'Discharging' }; } catch (e) { return null; }
+    },
+    async spegni() { return { sync: { ok: true, saltata: true } }; },
+    async esporta(name, formato) {
+      const c = await datiAttuali(name); await codaScritture;
+      const titolo = (c.dati.project && c.dati.project.titolo) || c.dati.title || name;
+      const b = await py('esporta', await tok(), JSON.stringify(cache[name].dati.project || {}), titolo, formato);
+      const nomeFile = name + '.' + formato;
+      scarica(b, nomeFile, formato === 'pdf' ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+      return { ok: true, file: nomeFile, drive: null };
+    },
+    async docCollega(name, docId) {
+      const c = await datiAttuali(name); await codaScritture;
+      const r = JSON.parse(await py('collega', await tok(), docId));
+      await copia(name, 'prima del collegamento al Doc', c.dati);
+      const vecchio = cache[name].dati;
+      if (vecchio.project && vecchio.project.lingua) r.project.lingua = vecchio.project.lingua;
+      const d = { ...vecchio, project: r.project, gdocs: r.stato, salvato: new Date().toISOString().slice(0, 19) };
+      await inCoda(async () => { const w = await scriviFile(name, d, cache[name].id); cache[name] = { id: w.id, dati: d, revision: w.revision }; });
+      return API.load(name);
+    },
+    async docScollega(name) {
+      const c = await datiAttuali(name);
+      if (c.dati.gdocs) { const d = { ...c.dati }; delete d.gdocs; await inCoda(async () => { const w = await scriviFile(name, d, c.id); cache[name] = { id: w.id, dati: d, revision: w.revision }; }); }
+      return { ok: true };
+    },
+    async docSync(name, scelte) {
+      let c; try { c = await datiAttuali(name); } catch (e) { return { offline: true }; }
+      if (!c.dati.gdocs) return { collegato: false };
+      if (inAttesa) return { occupato: true };
+      const rev0 = c.revision;
+      let r;
+      try { r = JSON.parse(await py('giro', await tok(), JSON.stringify(c.dati.gdocs), JSON.stringify(c.dati.project || {}), scelte ? JSON.stringify(scelte) : '')); }
+      catch (e) { return /offline/.test(e.message) ? { offline: true } : { errore: e.message }; }
+      if (r.offline || r.errore || r.conflitti) return r;
+      if (!r.stato) return { cambiato: false, revision: c.revision, ora: ora(), scritto: 0 };
+      if (r.scartate) await copia(name, 'versioni scartate', r.scartate);
+      const att = cache[name];
+      if (r.cambiato && att.revision !== rev0) return { occupato: true };
+      const d = { ...att.dati, gdocs: r.stato };
+      if (r.cambiato) { d.project = r.project; d.salvato = new Date().toISOString().slice(0, 19); }
+      await inCoda(async () => { const w = await scriviFile(name, d, att.id); cache[name] = { id: w.id, dati: d, revision: w.revision }; });
+      return { cambiato: !!r.cambiato, project: r.project, revision: cache[name].revision, ora: ora(), scritto: r.scritto };
+    },
+    async scegliDoc() { const f = await picker('doc'); return f ? f.id : null; },
+    async importa() {                     // un .json di Texteract scelto nel Drive (per esempio dalla cartella del Mac) diventa un testo qui
+      const f = await picker('json'); if (!f) return null;
+      const testo = await g('GET', `${D}/${f.id}?alt=media`, undefined, { testo: true });
+      let dati; try { dati = JSON.parse(testo); } catch (e) { throw new Error('This file is not a Texteract text.'); }
+      if (!dati || !dati.project) throw new Error('This file is not a Texteract text.');
+      const nome = (await API.create(dati.title || f.name.replace(/\.json$/, ''))).name;
+      delete dati.gdocs;
+      await inCoda(async () => { const w = await scriviFile(nome, dati, null); cache[nome] = { id: w.id, dati, revision: w.revision }; });
+      return nome;
+    },
+    async esci() {
+      try { if (token) google.accounts.oauth2.revoke(token, () => { }); } catch (e) { }
+      token = null; sessionStorage.removeItem(LS('tok')); localStorage.removeItem(LS('connesso')); location.reload();
+    }
+  };
+
+  window.TEXWEB = {
+    API,
+    chiama(fn, args) {
+      const f = API[fn.replace(/^api_/, '')];
+      if (!f) return Promise.reject(new Error('Not available in the web version.'));
+      return f(...args);
+    }
+  };
+  const noai = () => document.body && document.body.classList.add('noai');   // niente IA nella versione web
+  document.body ? noai() : document.addEventListener('DOMContentLoaded', noai);
+  window.addEventListener('beforeunload', e => { if (inAttesa) { e.preventDefault(); e.returnValue = ''; } });
+
+  gisPronto.then(() => {
+    if (token) sbloccaPronto();
+    else if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => accoglienza());
+    else accoglienza();
+  }, e => { velo(`<div class="tw-box"><h1>Texteract</h1><p class="tw-err">Google sign-in could not be loaded. Check the connection and reload the page.</p></div>`); });
+})();

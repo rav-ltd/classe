@@ -1,0 +1,663 @@
+"""Ponte diretto Texteract <-> Google Docs (RAV, 20/12: «vorrei potere in ogni momento intervenire su google docs»).
+
+Forma del Doc (scelta di RAV, «come il Doc di prova»): ogni sezione è una voce dell'elenco numerato
+(livello dell'elenco = livello della sezione, 0-3) e il suo testo sta nella nota a piè di pagina della voce.
+
+- `leggi(doc)`: JSON dell'API Docs -> voci con gli indici (UTF-16) per scrivere.
+- `voci_da_progetto(project)`: progetto di Texteract -> voci (livello, titolo, testo).
+- `progetto_da_voci(voci)`: il contrario.
+- `confronta(base, locale, remoto)`: confronto a tre; dice che cosa mandare al Doc, che cosa
+  prendere dal Doc e quali sezioni sono cambiate da tutte e due le parti (conflitti).
+- `richieste_*`: le richieste di `documents.batchUpdate`, calcolate dalla fine all'inizio del Doc.
+- `Docs`: accesso all'API con il token di rclone (letto dal server, mai stampato).
+
+Il testo usa i segni di Texteract: _corsivo_, **grassetto**, ==giallo==; le righe d'elenco
+iniziano con «– » (quattro spazi per livello), come in doc2mds.py.
+"""
+import json, re, difflib, urllib.request, urllib.parse, time, configparser
+from pathlib import Path
+
+GIALLO = {'red': 1, 'green': 0.9490196, 'blue': 0.0}
+LISTA_RE = re.compile(r'^( *)(–|-|•|\d{1,3}[.)]) (.*)$')
+
+
+def u16(s):
+    return len(s.encode('utf-16-le')) // 2
+
+
+# ------------------------------------------------------------------ lettura del Doc
+
+def _giallo(st):
+    c = st.get('backgroundColor', {}).get('color', {}).get('rgbColor')
+    return bool(c) and c.get('red', 0) > .9 and c.get('green', 0) > .8 and c.get('blue', 0) < .5
+
+
+def _marca(pezzi):
+    s = ''
+    for t, it, bd, hl in pezzi:
+        core = t.strip()
+        if not core:
+            s += t; continue
+        a, z = t[:len(t) - len(t.lstrip())], t[len(t.rstrip()):]
+        if it: core = '_' + core + '_'
+        if bd: core = '**' + core + '**'
+        if hl: core = '==' + core + '=='
+        s += a + core + z
+    for m in ('__', '****', '===='):
+        s = s.replace(m, '')
+    for m in ('==', '**'):
+        s = s.replace(m + ' ' + m, ' ')
+    return s
+
+
+def _pezzi(p):
+    out = []
+    for r in p['elements']:
+        if 'textRun' not in r:
+            continue
+        t = r['textRun']['content'].replace('\n', '')
+        st = r['textRun'].get('textStyle', {})
+        if t:
+            out.append((t, bool(st.get('italic')), bool(st.get('bold')), _giallo(st)))
+    return out
+
+
+def testo_nota(contenuto):
+    righe = []
+    for e in contenuto:
+        p = e.get('paragraph')
+        if not p:
+            continue
+        riga = _marca(_pezzi(p)).strip()
+        if not riga:
+            continue
+        if p.get('bullet'):
+            riga = '    ' * p['bullet'].get('nestingLevel', 0) + '– ' + riga
+        righe.append(riga)
+    return '\n'.join(righe)
+
+
+def leggi(doc):
+    """Voci del Doc nell'ordine: dict con key, level, title, text, start, end, tend (fine del titolo), fid, fend."""
+    if 'content' in doc and 'tabs' not in doc:
+        doc = doc['content']
+    tab = doc['tabs'][0]['documentTab'] if 'tabs' in doc else doc
+    fns = tab.get('footnotes', {})
+    voci, visti = [], {}
+    for e in tab['body']['content']:
+        p = e.get('paragraph')
+        if not p or not p.get('bullet'):
+            continue
+        refs = [r for r in p['elements'] if 'footnoteReference' in r]
+        titolo = ' '.join(''.join(r['textRun']['content'] for r in p['elements'] if 'textRun' in r).split())
+        if not titolo:
+            continue
+        tend = refs[0]['startIndex'] if refs else e['endIndex'] - 1
+        # il titolo finisce prima della nota o del fine paragrafo; gli spazi in coda restano fuori
+        v = {'level': min(p['bullet'].get('nestingLevel', 0), 3), 'title': titolo, 'start': e['startIndex'],
+             'end': e['endIndex'], 'tend': tend, 'fid': None, 'fend': None, 'text': ''}
+        if refs:
+            fid = refs[0]['footnoteReference']['footnoteId']
+            c = fns.get(fid, {}).get('content', [])
+            v.update(fid=fid, fend=c[-1]['endIndex'] if c else 1,
+                     text='\n'.join(t for t in (testo_nota(fns.get(r['footnoteReference']['footnoteId'], {}).get('content', []))
+                                               for r in refs) if t))
+            v['key'] = 'fn:' + fid
+        else:
+            n = visti.get(titolo, 0); visti[titolo] = n + 1
+            v['key'] = 't:%s#%d' % (titolo, n)
+        voci.append(v)
+    return voci
+
+
+def inizi(doc):
+    """Numero di partenza dell'elenco dei titoli per i livelli 0-3 (RAV, 20/12: «se nell'elenco … i numeri iniziano da x
+    (ad esempio da 0) tu rispettalo in texteract»). Dalle proprietà dell'elenco della prima voce; 1 se mancano."""
+    if 'content' in doc and 'tabs' not in doc:
+        doc = doc['content']
+    tab = doc['tabs'][0]['documentTab'] if 'tabs' in doc else doc
+    for e in tab['body']['content']:
+        b = (e.get('paragraph') or {}).get('bullet')
+        if b and ''.join(r.get('textRun', {}).get('content', '') for r in e['paragraph']['elements']).strip():
+            liv = tab.get('lists', {}).get(b.get('listId'), {}).get('listProperties', {}).get('nestingLevels', [])
+            # l'API omette i valori 0: un livello che c'è ma senza startNumber parte da 0 (visto nel Doc di RAV, 20/12)
+            return [int(liv[i].get('startNumber', 0)) if i < len(liv) else 1 for i in range(4)]
+    return [1, 1, 1, 1]
+
+
+RANGO = {'TITLE': 0, 'HEADING_1': 1, 'HEADING_2': 2, 'HEADING_3': 3, 'HEADING_4': 4, 'HEADING_5': 5, 'HEADING_6': 6}
+
+
+def intestazione(doc):
+    """Il titolo generale: il paragrafo con lo stile più alto (Titolo, poi Titolo 1, 2…) fuori dall'elenco.
+
+    RAV, 20/12: «il titolo generale e quello gia nel doc con il livello di stile piu alto».
+    Senza stili di titolo: il primo paragrafo non vuoto prima dell'elenco.
+    """
+    if 'content' in doc and 'tabs' not in doc:
+        doc = doc['content']
+    tab = doc['tabs'][0]['documentTab'] if 'tabs' in doc else doc
+    meglio, primo, lista = None, None, False
+    for e in tab['body']['content']:
+        p = e.get('paragraph')
+        if not p:
+            continue
+        if p.get('bullet'):
+            lista = True; continue
+        t = ' '.join(''.join(r['textRun']['content'] for r in p['elements'] if 'textRun' in r).split())
+        if not t:
+            continue
+        v = {'text': t, 'start': e['startIndex'], 'end': e['endIndex']}
+        r = RANGO.get(p.get('paragraphStyle', {}).get('namedStyleType'))
+        if r is not None and (meglio is None or r < meglio[0]):
+            meglio = (r, v)
+        if primo is None and not lista:
+            primo = v
+    return meglio[1] if meglio else primo
+
+
+def richieste_intestazione(rt, testo):
+    """Riscrive il titolo generale (rt = intestazione(doc) o None)."""
+    if rt:
+        rq = [{'insertText': {'location': {'index': rt['start']}, 'text': testo}}]
+        if rt['end'] - 1 > rt['start']:
+            rq.append({'deleteContentRange': {'range': {'startIndex': rt['start'] + u16(testo),
+                                                        'endIndex': rt['end'] - 1 + u16(testo)}}})
+        return rq
+    n = u16(testo) + 1
+    return [{'insertText': {'location': {'index': 1}, 'text': testo + '\n'}},
+            {'deleteParagraphBullets': {'range': {'startIndex': 1, 'endIndex': 1 + n}}},
+            {'updateParagraphStyle': {'range': {'startIndex': 1, 'endIndex': 1 + n},
+                                      'paragraphStyle': {'namedStyleType': 'HEADING_2', 'indentStart': {'magnitude': 0, 'unit': 'PT'},
+                                                         'indentFirstLine': {'magnitude': 0, 'unit': 'PT'}},
+                                      'fields': 'namedStyleType,indentStart,indentFirstLine'}}]
+
+
+def zona_abstract(doc):
+    """L'Abstract: i paragrafi fra il titolo generale (o l'inizio del Doc) e la prima voce dell'elenco.
+
+    RAV, 20/12: «se nel doc esiste del testo scritto prima dell'elenco, finisce in una sezione che viene definita "Abstract"».
+    Restituisce {'text', 'a', 'b', 'ok'}: a e b delimitano paragrafi interi; ok è falso se la zona contiene altro
+    che testo (tabelle, immagini, note, interruzioni): allora Texteract la legge ma non la riscrive. None senza elenco.
+    """
+    if 'content' in doc and 'tabs' not in doc:
+        doc = doc['content']
+    tab = doc['tabs'][0]['documentTab'] if 'tabs' in doc else doc
+    corpo = tab['body']['content']
+    b = next((e['startIndex'] for e in corpo if (e.get('paragraph') or {}).get('bullet')), None)
+    if b is None:
+        return None
+    rt = intestazione(doc)
+    a = rt['end'] if rt and rt['end'] <= b else 1
+    righe, ok = [], True
+    for e in corpo:
+        if e.get('endIndex', 0) <= a or e.get('startIndex', 0) >= b:
+            continue
+        p = e.get('paragraph')
+        if not p:
+            ok = False; continue
+        if any('textRun' not in r for r in p['elements']):
+            ok = False
+        riga = _marca(_pezzi(p)).strip()
+        if riga:
+            righe.append(riga)
+    return {'text': '\n'.join(righe), 'a': a, 'b': b, 'ok': ok}
+
+
+def richieste_abstract(za, testo):
+    """Riscrive l'Abstract (za = zona_abstract(doc)): toglie i paragrafi della zona e mette il testo nuovo, in stile normale."""
+    a, b = za['a'], za['b']
+    rq = []
+    if b > a:
+        rq.append({'deleteContentRange': {'range': {'startIndex': a, 'endIndex': b}}})
+    piano, stili, _ = analizza(testo, elenchi_veri=False)
+    if not piano.strip():
+        return rq
+    n = u16(piano)
+    rq.append({'insertText': {'location': {'index': a}, 'text': piano + '\n'}})
+    rng = {'startIndex': a, 'endIndex': a + n}
+    rq.append({'deleteParagraphBullets': {'range': rng}})
+    rq.append({'updateParagraphStyle': {'range': rng, 'paragraphStyle': {'namedStyleType': 'NORMAL_TEXT',
+                                        'indentStart': {'magnitude': 0, 'unit': 'PT'}, 'indentFirstLine': {'magnitude': 0, 'unit': 'PT'}},
+                                        'fields': 'namedStyleType,indentStart,indentFirstLine'}})
+    rq.append({'updateTextStyle': {'range': rng, 'textStyle': {}, 'fields': 'bold,italic,backgroundColor'}})
+    for da, z, campo in stili:
+        rq.append(_stile(None, a + da, a + z, campo))
+    return rq
+
+
+def revisione_doc(doc):
+    if 'content' in doc and 'tabs' not in doc:
+        doc = doc['content']
+    return doc.get('revisionId')
+
+
+# ------------------------------------------------------------------ Texteract
+
+def voci_da_progetto(project):
+    out = []
+
+    def giro(ss, lv):
+        for s in ss:
+            testo = '\n'.join(b.get('text', '') for b in s.get('blocks', []) if b.get('text', '').strip())
+            out.append({'level': min(lv, 3), 'title': ' '.join(str(s.get('title', '')).split()), 'text': testo.strip('\n')})
+            giro(s.get('sections', []), lv + 1)
+    giro(project.get('sections', []), 0)
+    return out
+
+
+def progetto_da_voci(voci):
+    secs, pila = [], []
+    for v in voci:
+        s = {'title': v['title'], 'blocks': [], 'sections': [], 'collapsed': False}
+        if v.get('text'):
+            s['blocks'].append({'title': '', 'text': v['text'], 'collapsed': False, 'status': '', 'notes': []})
+        lv = min(v['level'], len(pila))
+        del pila[lv:]
+        (pila[-1]['sections'] if pila else secs).append(s)
+        pila.append(s)
+    return {'v': 1, 'sections': secs}
+
+
+def porta_colori(vecchio, nuovo):
+    """Il colore dei titoli (giallo, verde, rosso) vive solo in Texteract: quando il Doc riscrive il testo, ogni sezione
+    riprende il colore della sezione corrispondente di prima (stesso livello e titolo, allineati come nel confronto)."""
+    def piatte(p):
+        out = []
+        def g(ss, lv):
+            for x in ss:
+                out.append((lv, ' '.join(str(x.get('title', '')).split()), x)); g(x.get('sections', []), lv + 1)
+        g((p or {}).get('sections', []), 0)
+        return out
+    a, b = piatte(vecchio), piatte(nuovo)
+    sm = difflib.SequenceMatcher(None, [x[:2] for x in a], [x[:2] for x in b], autojunk=False)
+    for op, i1, i2, j1, j2 in sm.get_opcodes():
+        if op in ('equal', 'replace'):
+            for k in range(min(i2 - i1, j2 - j1)):
+                c = a[i1 + k][2].get('colore')
+                if c:
+                    b[j1 + k][2]['colore'] = c
+    return nuovo
+
+
+# ------------------------------------------------------------------ confronto a tre
+
+def _uguale(a, b):
+    return a['level'] == b['level'] and a['title'] == b['title'] and a['text'] == b['text']
+
+
+def allinea(base, locale):
+    """Per ogni voce locale, l'indice della voce di base corrispondente (o None se nuova)."""
+    a = [(v['level'], v['title']) for v in base]
+    b = [(v['level'], v['title']) for v in locale]
+    m = [None] * len(locale)
+    sm = difflib.SequenceMatcher(None, a, b, autojunk=False)
+    for op, i1, i2, j1, j2 in sm.get_opcodes():
+        if op == 'equal' or op == 'replace':
+            for k in range(min(i2 - i1, j2 - j1)):
+                m[j1 + k] = i1 + k
+    # nei blocchi «replace» una voce rinominata resta la stessa voce; il resto è nuovo o tolto
+    return m
+
+
+def confronta(base, locale, remoto):
+    """base: voci (con key) dell'ultima sincronizzazione; locale: voci di Texteract; remoto: voci lette dal Doc.
+
+    Restituisce dict con:
+      manda:  [(key_remota, voce_locale)]  sezioni da riscrivere nel Doc (titolo/testo/livello)
+      togli:  [key_remota]                 sezioni da togliere dal Doc
+      nuove:  [(key_ancora|None, [voci])]  sezioni nuove da inserire dopo l'ancora (None = in testa)
+      conflitti: [{key, locale, doc}]      cambiate da tutte e due le parti
+      locale_cambiato: bool
+    """
+    rem = {v['key']: v for v in remoto}
+    m = allinea(base, locale)
+    usate = {i for i in m if i is not None}
+    out = {'manda': [], 'togli': [], 'nuove': [], 'conflitti': []}
+    # sezioni di base sparite in Texteract
+    for i, b in enumerate(base):
+        if i in usate:
+            continue
+        r = rem.get(b['key'])
+        if r is None:
+            continue                      # tolta anche nel Doc
+        if _uguale(r, b):
+            out['togli'].append(b['key'])
+        # cambiata nel Doc e tolta in Texteract: vince il Doc (resta)
+    ancora, gruppo = None, []
+    for j, l in enumerate(locale):
+        i = m[j]
+        if i is None:
+            gruppo.append(l); continue
+        b = base[i]
+        r = rem.get(b['key'])
+        if gruppo:
+            out['nuove'].append((ancora, gruppo)); gruppo = []
+        if r is None:
+            # tolta nel Doc: se in Texteract è cambiata, la si rimette; altrimenti sparisce
+            if not _uguale(l, b):
+                gruppo.append(l)
+            continue
+        ancora = b['key']
+        cl, cr = not _uguale(l, b), not _uguale(r, b)
+        if cl and not cr:
+            out['manda'].append((b['key'], l))
+        elif cl and cr and not _uguale(l, r):
+            out['conflitti'].append({'key': b['key'], 'locale': l, 'doc': {k: r[k] for k in ('level', 'title', 'text')}})
+    if gruppo:
+        out['nuove'].append((ancora, gruppo))
+    return out
+
+
+# ------------------------------------------------------------------ testo -> richieste
+
+def analizza(testo, elenchi_veri=True):
+    """Testo con i segni -> (testo semplice per il Doc, stili [(da, a, campo)], elenchi [(da, a)]).
+
+    Le righe d'elenco perdono il segno e prendono una tabulazione per livello (che
+    createParagraphBullets consuma). Gli indici sono UTF-16, relativi all'inizio del testo.
+    """
+    righe = []
+    for riga in testo.split('\n'):
+        m = LISTA_RE.match(riga)
+        if m and not elenchi_veri:      # nell'Abstract: il Doc non distinguerebbe un elenco puntato dall'elenco delle sezioni
+            righe.append(('', '– ' + m.group(3), False))
+        elif m:
+            righe.append(('\t' * (len(m.group(1)) // 4), m.group(3), True))
+        else:
+            righe.append(('', riga, False))
+    piano, stili, elenchi = '', [], []
+    aperti = {}
+    pos = 0
+    for n, (tab, riga, lista) in enumerate(righe):
+        inizio = pos
+        piano += tab; pos += u16(tab)
+        k = 0
+        while k < len(riga):
+            seg = None
+            for segno, campo in (('**', 'bold'), ('==', 'hl'), ('_', 'italic')):
+                if riga.startswith(segno, k):
+                    seg = (segno, campo); break
+            if seg and (seg[1] in aperti or riga.find(seg[0], k + len(seg[0])) != -1):
+                if seg[1] in aperti:
+                    stili.append((aperti.pop(seg[1]), pos, seg[1]))
+                else:
+                    aperti[seg[1]] = pos
+                k += len(seg[0]); continue
+            c = riga[k]
+            piano += c; pos += u16(c); k += 1
+        for campo, da in list(aperti.items()):   # un segno rimasto aperto si chiude a fine riga
+            stili.append((da, pos, campo)); del aperti[campo]
+        if lista:
+            elenchi.append((inizio, pos + 1))
+        if n < len(righe) - 1:
+            piano += '\n'; pos += 1
+    # elenchi contigui in un solo intervallo
+    uniti = []
+    for da, a in elenchi:
+        if uniti and uniti[-1][1] == da:
+            uniti[-1] = (uniti[-1][0], a)
+        else:
+            uniti.append((da, a))
+    return piano, [s for s in stili if s[1] > s[0]], uniti
+
+
+def _stile(seg, da, a, campo):
+    rng = {'startIndex': da, 'endIndex': a}
+    if seg:
+        rng['segmentId'] = seg
+    if campo == 'hl':
+        return {'updateTextStyle': {'range': rng, 'textStyle': {'backgroundColor': {'color': {'rgbColor': GIALLO}}},
+                                    'fields': 'backgroundColor'}}
+    return {'updateTextStyle': {'range': rng, 'textStyle': {campo: True}, 'fields': campo}}
+
+
+def richieste_nota(fid, fend, testo):
+    """Sostituisce il testo della nota `fid` (lunga `fend`; l'indice 0 è lo spazio che Docs mette in testa)."""
+    rq = []
+    if fend - 1 > 1:
+        rq.append({'deleteContentRange': {'range': {'segmentId': fid, 'startIndex': 1, 'endIndex': fend - 1}}})
+    piano, stili, elenchi = analizza(testo)
+    if not piano:
+        return rq
+    n = u16(piano)
+    rq.append({'insertText': {'location': {'segmentId': fid, 'index': 1}, 'text': piano}})
+    rng = {'segmentId': fid, 'startIndex': 1, 'endIndex': 1 + n}
+    rq.append({'deleteParagraphBullets': {'range': dict(rng, startIndex=0, endIndex=2 + n)}})
+    rq.append({'updateParagraphStyle': {'range': dict(rng, startIndex=0, endIndex=2 + n),
+                                        'paragraphStyle': {'indentStart': {'magnitude': 0, 'unit': 'PT'},
+                                                           'indentFirstLine': {'magnitude': 0, 'unit': 'PT'}},
+                                        'fields': 'indentStart,indentFirstLine'}})
+    rq.append({'updateTextStyle': {'range': rng, 'textStyle': {}, 'fields': 'bold,italic,backgroundColor'}})
+    for da, a, campo in stili:
+        rq.append(_stile(fid, 1 + da, 1 + a, campo))
+    for da, a in reversed(elenchi):           # dalla fine: le tabulazioni consumate spostano gli indici dopo
+        rq.append({'createParagraphBullets': {'range': {'segmentId': fid, 'startIndex': 1 + da, 'endIndex': 1 + a},
+                                              'bulletPreset': 'BULLET_DISC_CIRCLE_SQUARE'}})
+    return rq
+
+
+def piano_corpo(remoto, diff):
+    """Richieste per il corpo del Doc (titoli, sezioni nuove, sezioni tolte), dalla fine all'inizio.
+
+    Restituisce (richieste, nuove) dove `nuove` è l'elenco ordinato delle voci nuove con testo:
+    le loro note si creano qui (createFootnote) e il testo va scritto dopo, con gli id delle risposte.
+    """
+    rem = {v['key']: v for v in remoto}
+    gruppi = []   # (posizione, [richieste], [voci a cui corrisponde una createFootnote, nell'ordine delle richieste])
+    for key in diff['togli']:
+        r = rem[key]
+        gruppi.append((r['start'], [{'deleteContentRange': {'range': {'startIndex': r['start'], 'endIndex': r['end']}}}], []))
+    for key, l in diff['manda']:
+        r = rem[key]
+        rq, fn, tend = [], [], r['tend']
+        if l['title'] != r['title']:
+            vecchio = r['tend'] - r['start']
+            t = l['title']
+            rq = [{'insertText': {'location': {'index': r['start']}, 'text': t}}]
+            if vecchio > 0:
+                rq.append({'deleteContentRange': {'range': {'startIndex': r['start'] + u16(t),
+                                                            'endIndex': r['start'] + u16(t) + vecchio}}})
+            tend = r['start'] + u16(t)
+        if not r['fid'] and l['text']:
+            # sezione che non aveva testo: la nota nasce in coda al titolo
+            rq.append({'createFootnote': {'location': {'index': tend}}}); fn.append(l)
+        if rq:
+            gruppi.append((r['start'] + 0.5, rq, fn))
+    for ancora, voci in diff['nuove']:
+        rq, fn = [], []
+        if ancora is None:
+            if not remoto:
+                continue          # Doc senza elenco: non gestito qui
+            x = remoto[0]['start']
+            for v in reversed(voci):
+                rq.append({'insertText': {'location': {'index': x}, 'text': v['title'] + '\n'}})
+                if v['text']:
+                    rq.append({'createFootnote': {'location': {'index': x + u16(v['title'])}}}); fn.append(v)
+            gruppi.append((x - 0.25, rq, fn))
+        else:
+            r = rem[ancora]
+            x = r['end'] - 1
+            for v in reversed(voci):
+                rq.append({'insertText': {'location': {'index': x}, 'text': '\n' + v['title']}})
+                if v['text']:
+                    rq.append({'createFootnote': {'location': {'index': x + 1 + u16(v['title'])}}}); fn.append(v)
+            gruppi.append((x + 0.75, rq, fn))
+    gruppi.sort(key=lambda g: -g[0])
+    richieste, nuove = [], []
+    for _, rq, fn in gruppi:
+        richieste += rq; nuove += fn
+    return richieste, nuove
+
+
+def richieste_livelli(remoto, livelli):
+    """Rifà l'elenco del corpo con i livelli voluti (uno per voce di `remoto`), solo se cambiano.
+
+    Docs non sposta il livello di una voce esistente: si tolgono i punti, si azzerano i rientri,
+    si mettono tante tabulazioni quanto il livello e si ricrea l'elenco (procedura di ipertesto-rav-ltd).
+    """
+    if all(v['level'] == l for v, l in zip(remoto, livelli)):
+        return []
+    da, a = remoto[0]['start'], remoto[-1]['end']
+    rq = [{'deleteParagraphBullets': {'range': {'startIndex': da, 'endIndex': a}}},
+          {'updateParagraphStyle': {'range': {'startIndex': da, 'endIndex': a},
+                                    'paragraphStyle': {'indentStart': {'magnitude': 0, 'unit': 'PT'},
+                                                       'indentFirstLine': {'magnitude': 0, 'unit': 'PT'}},
+                                    'fields': 'indentStart,indentFirstLine'}}]
+    tot = 0
+    for v, l in sorted(zip(remoto, livelli), key=lambda x: -x[0]['start']):
+        if l:
+            rq.append({'insertText': {'location': {'index': v['start']}, 'text': '\t' * l}}); tot += l
+    rq.append({'createParagraphBullets': {'range': {'startIndex': da, 'endIndex': a + tot},
+                                          'bulletPreset': 'NUMBERED_DECIMAL_NESTED'}})
+    return rq
+
+
+# ------------------------------------------------------------------ accesso all'API
+
+class Docs:
+    """Accesso all'API di Docs con il client e il token del remote rclone (ambito drive)."""
+
+    def __init__(self, conf=Path.home() / '.config/rclone/rclone.conf', remote='gdrive'):
+        cp = configparser.ConfigParser(interpolation=None)
+        cp.read(conf)
+        s = cp[remote]
+        self.cid, self.sec = s.get('client_id'), s.get('client_secret')
+        self.refresh = json.loads(s['token'])['refresh_token']
+        self.tok, self.scade = None, 0
+        if not self.cid or not self.sec:
+            raise RuntimeError('rclone usa ancora il client condiviso: serve l’ID client proprio')
+
+    def _token(self):
+        if self.tok and time.time() < self.scade - 60:
+            return self.tok
+        dati = urllib.parse.urlencode({'client_id': self.cid, 'client_secret': self.sec,
+                                       'refresh_token': self.refresh, 'grant_type': 'refresh_token'}).encode()
+        with urllib.request.urlopen('https://oauth2.googleapis.com/token', dati, timeout=20) as r:
+            d = json.load(r)
+        self.tok, self.scade = d['access_token'], time.time() + d.get('expires_in', 3000)
+        return self.tok
+
+    def _chiama(self, metodo, url, corpo=None):
+        rq = urllib.request.Request(url, method=metodo, data=None if corpo is None else json.dumps(corpo).encode(),
+                                    headers={'Authorization': 'Bearer ' + self._token(), 'Content-Type': 'application/json'})
+        try:
+            with urllib.request.urlopen(rq, timeout=30) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            msg = e.read().decode('utf-8', 'replace')[:500]
+            raise RuntimeError('Docs %d: %s' % (e.code, msg))
+
+    def pdf(self, docx_bytes, nome):
+        """PDF impaginato da Google: il .docx diventa un Google Doc provvisorio, se ne scarica il PDF, il Doc va nel cestino."""
+        conf = 'texteract-%s' % int(time.time())
+        meta = json.dumps({'name': nome + ' (provvisorio per il PDF)', 'mimeType': 'application/vnd.google-apps.document'}).encode()
+        corpo = (b'--' + conf.encode() + b'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' + meta +
+                 b'\r\n--' + conf.encode() + b'\r\nContent-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document\r\n\r\n' +
+                 docx_bytes + b'\r\n--' + conf.encode() + b'--')
+        rq = urllib.request.Request('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id', data=corpo, method='POST',
+                                    headers={'Authorization': 'Bearer ' + self._token(), 'Content-Type': 'multipart/related; boundary=' + conf})
+        with urllib.request.urlopen(rq, timeout=120) as r:
+            fid = json.load(r)['id']
+        try:
+            rq = urllib.request.Request('https://www.googleapis.com/drive/v3/files/%s/export?mimeType=application/pdf' % fid,
+                                        headers={'Authorization': 'Bearer ' + self._token()})
+            with urllib.request.urlopen(rq, timeout=120) as r:
+                return r.read()
+        finally:
+            try:
+                self._chiama('PATCH', 'https://www.googleapis.com/drive/v3/files/%s' % fid, {'trashed': True})
+            except Exception:
+                pass
+
+    def get(self, doc_id):
+        return self._chiama('GET', 'https://docs.googleapis.com/v1/documents/%s?includeTabsContent=true' % doc_id)
+
+    def versione(self, doc_id):
+        """Numero di versione del file nel Drive: cambia a ogni modifica del Doc (lettura leggera)."""
+        return self._chiama('GET', 'https://www.googleapis.com/drive/v3/files/%s?fields=version' % doc_id)['version']
+
+    def batch(self, doc_id, richieste, revisione=None):
+        corpo = {'requests': richieste}
+        if revisione:
+            corpo['writeControl'] = {'requiredRevisionId': revisione}
+        return self._chiama('POST', 'https://docs.googleapis.com/v1/documents/%s:batchUpdate' % doc_id, corpo)
+
+
+# ------------------------------------------------------------------ un giro di sincronizzazione
+
+def sincronizza(api, doc_id, base, locale, scelte=None, titoli=('', ''), abstracts=(None, '')):
+    """Un giro: legge il Doc, confronta, scrive nel Doc ciò che è cambiato in Texteract, rilegge.
+
+    base: voci (con key) dell'ultimo giro, o None al primo collegamento (il Doc vince).
+    scelte: {key: 'locale'|'doc'} per i conflitti già decisi da RAV.
+    Restituisce {'voci': voci del Doc dopo il giro, 'conflitti': [...], 'scritto': n richieste}.
+    """
+    scelte = scelte or {}
+    doc = api.get(doc_id)
+    remoto = leggi(doc)
+    rt = intestazione(doc)
+    t_base, t_loc = titoli
+    t_rem = rt['text'] if rt else ''
+    za = zona_abstract(doc)
+    a_rem = za['text'] if za else ''
+    a_base, a_loc = abstracts
+    if a_base is None:              # primo giro con l'Abstract: vince il Doc, Texteract non vi scrive nulla
+        a_base = a_loc = a_rem
+    if base is None:
+        return {'voci': remoto, 'conflitti': [], 'scritto': 0, 'titolo': t_rem, 'inizi': inizi(doc), 'abstract': a_rem}
+    diff = confronta(base, locale, remoto)
+    aperti, risolti = [], []
+    for c in diff['conflitti']:
+        s = scelte.get(c['key'])
+        if s == 'locale':
+            diff['manda'].append((c['key'], c['locale']))
+        if s in ('locale', 'doc'):
+            risolti.append(dict(c, scelta=s))
+        else:
+            aperti.append(c)
+    if aperti:
+        return {'voci': remoto, 'conflitti': aperti, 'scritto': 0, 'titolo': t_rem, 'inizi': inizi(doc), 'abstract': a_rem}
+    rem = {v['key']: v for v in remoto}
+    corpo, nuove = piano_corpo(remoto, diff)
+    titolo, abstract = t_rem, a_rem
+    if a_loc != a_base and a_rem == a_base and za and za['ok']:
+        corpo += richieste_abstract(za, a_loc)       # fra il titolo e l'elenco: dopo l'elenco, prima del titolo
+        abstract = a_loc
+    if t_loc != t_base and t_rem == t_base and t_loc.strip():
+        corpo += richieste_intestazione(rt, t_loc)   # il titolo generale sta prima di tutto: va per ultimo
+        titolo = t_loc
+    note = []
+    for key, l in diff['manda']:
+        r = rem[key]
+        if l['text'] != r['text'] and r['fid']:
+            note += richieste_nota(r['fid'], r['fend'], l['text'])
+    scritto = 0
+    if corpo:
+        risp = api.batch(doc_id, corpo, revisione_doc(doc))
+        scritto += len(corpo)
+        ids = [x['createFootnote']['footnoteId'] for x in risp.get('replies', []) if 'createFootnote' in (x or {})]
+        for fid, t in zip(ids, [v['text'] for v in nuove]):   # stesse posizioni delle createFootnote
+            note += richieste_nota(fid, 2, t)
+    if note:
+        api.batch(doc_id, note)
+        scritto += len(note)
+    if corpo or note:
+        doc = api.get(doc_id)
+        remoto = leggi(doc)
+    # livelli: dopo le scritture, la voce i del Doc deve avere il livello della voce i di Texteract
+    if [ (v['level'], v['title']) for v in remoto] != [(v['level'], v['title']) for v in locale] and \
+            [v['title'] for v in remoto] == [v['title'] for v in locale] and not any(
+            True for c in diff['conflitti'] if scelte.get(c['key']) == 'doc'):
+        rq = richieste_livelli(remoto, [v['level'] for v in locale])
+        if rq:
+            api.batch(doc_id, rq)
+            scritto += len(rq)
+            remoto = leggi(api.get(doc_id))
+    if corpo or note:
+        rt = intestazione(doc)
+        titolo = rt['text'] if rt else ''
+        za = zona_abstract(doc)
+        abstract = za['text'] if za else ''
+    return {'voci': remoto, 'conflitti': [], 'scritto': scritto, 'risolti': risolti, 'titolo': titolo, 'inizi': inizi(doc),
+            'abstract': abstract}
