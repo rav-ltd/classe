@@ -3,7 +3,7 @@ Gira in Pyodide, dentro un Web Worker; le chiamate a Google passano da XMLHttpRe
 che la pagina ottiene da Google Identity Services (ambito drive.file). Lo stato del collegamento sta nel testo."""
 import json, time, re
 from datetime import datetime
-import gdocs, docx
+import gdocs, docx, matrice
 from js import XMLHttpRequest, Uint8Array
 
 TOKEN = {'t': ''}
@@ -89,6 +89,40 @@ def collega(token, doc_id):
           'base': _solo_voci(voci), 'inizi': project['inizi'], 'versione': API.versione(doc_id),
           'ora': datetime.now().isoformat(timespec='seconds')}
     return json.dumps({'project': project, 'stato': st}, ensure_ascii=False)
+
+
+def salvaComeDoc(token, proj_json, titolo, cartella):
+    """«Save as Google Doc» (RAV, 22/12: «salvare come doc e associarlo perennemente»): un Doc nuovo nella forma delle
+    matrici (matrice.py), importato da Drive nella cartella del testo, messo «senza pagine» e collegato. La base del
+    collegamento è il Doc come Google lo ha letto: se l'importazione cambia qualcosa (righe vuote nelle note…), il primo
+    giro riscrive nel Doc la versione di Texteract, perché il Doc è uguale alla base e Texteract no."""
+    TOKEN['t'] = token
+    project = json.loads(proj_json)
+    b = matrice.scrivi(project, titolo)
+    conf = 'texteract-%s' % int(time.time())
+    meta = json.dumps({'name': (titolo or 'Texteract')[:200], 'mimeType': 'application/vnd.google-apps.document',
+                       'parents': [cartella] if cartella else []}).encode()
+    corpo = (b'--' + conf.encode() + b'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' + meta +
+             b'\r\n--' + conf.encode() + b'\r\nContent-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document\r\n\r\n' +
+             b + b'\r\n--' + conf.encode() + b'--')
+    doc_id = json.loads(_xhr('POST', 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id', corpo,
+                             'multipart/related; boundary=' + conf))['id']
+    try:
+        API.batch(doc_id, [{'updateDocumentStyle': {'documentStyle': {'documentFormat': {'documentMode': 'PAGELESS'}},
+                                                    'fields': 'documentFormat'}}])
+    except Exception:
+        pass                       # senza pagine è solo comodità: il collegamento funziona anche a pagine
+    doc = API.get(doc_id)
+    voci = gdocs.leggi(doc)
+    rt = gdocs.intestazione(doc)
+    za = gdocs.zona_abstract(doc)
+    locale = gdocs.voci_da_progetto(project)
+    uguale = [(v['level'], v['title'], v['text']) for v in voci] == [(v['level'], v['title'], v['text']) for v in locale]
+    st = {'titolo': rt['text'] if rt else '', 'abstract': za['text'] if za else '', 'docId': doc_id,
+          'url': 'https://docs.google.com/document/d/%s/edit' % doc_id, 'titoloDoc': doc.get('title'),
+          'base': _solo_voci(voci), 'inizi': gdocs.inizi(doc), 'versione': API.versione(doc_id),
+          'ora': datetime.now().isoformat(timespec='seconds')}
+    return json.dumps({'stato': st, 'uguale': uguale, 'voci': len(voci), 'attese': len(locale)}, ensure_ascii=False)
 
 
 def giro(token, st_json, proj_json, scelte_json):

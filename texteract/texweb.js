@@ -437,6 +437,19 @@
       catch (e) { delete cache[nome]; localStorage.removeItem(MK(nome)); throw e; }
       return nome;
     },
+    // «Save as Google Doc» (RAV, 22/12: «salvare come doc e associarlo perennemente»): Doc nuovo nella cartella
+    // Texteract, nella forma delle matrici, collegato subito; da lì il giro lo tiene uguale al testo
+    async salvaComeDoc(name) {
+      await manda();
+      const c = await datiAttuali(name); await codaScritture;
+      if (c.dati.gdocs) throw new Error('This text is already linked to a Google Doc.');
+      if (!inLinea() || senzaRete) throw new Error('offline');
+      const titolo = String((c.dati.project && c.dati.project.titolo) || c.dati.title || name).trim() || name;
+      const r = JSON.parse(await py('salvaComeDoc', await tok(), JSON.stringify(c.dati.project || {}), titolo, await cart()));
+      const att = cache[name];
+      metti(name, { ...att.dati, gdocs: r.stato }); await manda();
+      return { url: r.stato.url, uguale: r.uguale };
+    },
     async scegliDoc() { const f = await picker('doc'); return f ? f.id : null; },
     async importa() {                     // un .json di Texteract scelto nel Drive (per esempio dalla cartella del Mac) diventa un testo qui
       const f = await picker('json'); if (!f) return null;
@@ -508,7 +521,7 @@
       return { ok: true, file: name + '.docx', drive: null };
     },
     async docSync() { return { collegato: false }; },
-    docCollega: soloGoogle, docScollega: soloGoogle, scegliDoc: soloGoogle, accessoDoc: soloGoogle, apriDaLink: soloGoogle, importa: soloGoogle
+    docCollega: soloGoogle, docScollega: soloGoogle, scegliDoc: soloGoogle, accessoDoc: soloGoogle, apriDaLink: soloGoogle, importa: soloGoogle, salvaComeDoc: soloGoogle
   };
 
   /* ---------------- file su questo computer (tutti e due i modi) ---------------- */

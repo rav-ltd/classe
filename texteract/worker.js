@@ -3,7 +3,7 @@ self.TEXV = new URL(location.href).searchParams.get('v') || '';
 importScripts('https://cdn.jsdelivr.net/pyodide/v0.27.2/full/pyodide.js');
 const pronto = (async () => {
   const py = await loadPyodide();
-  for (const f of ['gdocs.py', 'docx.py', 'ponte.py']) {
+  for (const f of ['gdocs.py', 'docx.py', 'matrice.py', 'ponte.py']) {
     const t = await (await fetch(f + '?v=' + self.TEXV)).text();
     py.FS.writeFile('/home/pyodide/' + f, t);
   }
