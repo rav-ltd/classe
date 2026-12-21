@@ -58,8 +58,28 @@
     if (!inLinea() || senzaRete) throw new Error('offline');
     await pronto;                    // se scaduto: velo «Continue» e un clic dell'utente
     if (token && Date.now() < scade - 60000) return token;
+    if (localStorage.getItem(LS('account'))) { try { await aspettaGesto(); if (token) return token; } catch (e) { } }
     await chiediDiNuovo();
     return token;
+  }
+  // RAV, 22/12: «Quando chiudo e riapro la app deve ricordarsi del mio account google». Senza un server il token
+  // si chiede soltanto dentro un gesto dell'utente: con un account già noto niente velo, la richiesta parte al primo
+  // tocco nell'app (login_hint, nessun prompt: il consenso c'è già, la finestra di Google si apre e si chiude da sola).
+  // Se la richiesta fallisce (finestra chiusa, consenso revocato) torna il velo «Continue with Google».
+  let attesaGesto = null;
+  function aspettaGesto() {
+    if (attesaGesto) return attesaGesto;
+    attesaGesto = new Promise((ok, ko) => {
+      const via = () => { document.removeEventListener('click', su, true); document.removeEventListener('pointerup', su, true); document.removeEventListener('keydown', su, true); };
+      const su = () => {
+        if (!inLinea() || !tokenClient) return;           // senza rete si aspetta il prossimo tocco
+        via();
+        chiediToken('').then(() => { attesaGesto = null; senzaRete = false; errore = null; ok(); setTimeout(manda, 300); },
+                             e => { attesaGesto = null; ko(e); });
+      };
+      document.addEventListener('click', su, true); document.addEventListener('pointerup', su, true); document.addEventListener('keydown', su, true);
+    });
+    return attesaGesto;
   }
 
   function velo(html) {
@@ -574,10 +594,14 @@
   document.body ? segnaLoc() : document.addEventListener('DOMContentLoaded', segnaLoc);
   if (modo === 'locale') sbloccaPronto();
   const partiSenzaRete = () => { senzaRete = true; errore = 'offline'; sbloccaPronto(); };
+  // account già noto e testi già nel dispositivo: si parte senza velo dalla copia locale, il token arriva al primo tocco
+  const partiSenzaToken = () => { senzaRete = true; errore = 'offline'; sbloccaPronto();
+    aspettaGesto().catch(() => { chiediDiNuovo().then(() => { senzaRete = false; errore = null; manda(); }); }); };
   gisPronto.then(() => {
     if (modo === 'locale') return;
     if (token) sbloccaPronto();
     else if (modo === 'google' && !inLinea() && mNomi().length) partiSenzaRete();
+    else if (modo === 'google' && localStorage.getItem(LS('account')) && mNomi().length) partiSenzaToken();
     else if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => accoglienza());
     else accoglienza();
   }, e => {
