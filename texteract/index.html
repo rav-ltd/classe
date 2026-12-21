@@ -227,6 +227,8 @@ body:not(.twloc) .twl,body.twloc .twg,body.twloc #dgimp,body.twloc #expmenu [dat
 #texweb-velo .tw-locinfo{margin-top:10px}
 :root:root{--body-size:16px}
 .mirror .biblio{font-size:13px!important}
+body:not(.solotesto) #main{grid-template-columns:minmax(0,min(var(--lw,9999px),calc(50% - 85px))) minmax(0,1fr)!important}
+body:not(.solotesto) #colbtn.inmain{left:calc(min(var(--lw,9999px),calc(50% - 85px)) - 38px)}
 .trow{position:relative;padding-right:26px!important}
 .trow .tw.off{visibility:hidden}
 .trow .wc{display:none}
@@ -2035,6 +2037,27 @@ async function boot(){
 }
 window.BL={ splitGroups, splitMany, foldImported, embedAI, extractAI, adjustAI, cellsOf, renderCells, plain, toggleItalic, splitBlock, mergeBlock, cycleStatus, progress, aiTree, runSearch, matchesIn, get tabLevel(){return tabLevel;}, setTabLevel, get P(){return P;}, set P(v){P=v;}, get sel(){return sel;}, set sel(v){sel=v;}, reindex, serialize, resolveNotes, moveSection, moveBlock, sectionDest, label, pathOf, fromServer, mkSec, mkBlk, renderAll, countStars, addSection, addBlock, addChildSection, undo, get conn(){return conn;}, set conn(v){conn=v;} };
 boot();
+})();
+</script>
+<script>
+/* colonna sinistra adattata ai titoli: la riga più lunga, senza andare a capo, più un margine */
+(function(){
+  const L=document.getElementById('left'), M=document.getElementById('main'); if(!L||!M) return;
+  const c=document.createElement('canvas').getContext('2d'); let t;
+  function misura(){
+    if(document.body.classList.contains('solotesto')) return;
+    const lx=L.getBoundingClientRect().left; let mx=0;
+    L.querySelectorAll('.trow .tt').forEach(tt=>{
+      if(!tt.offsetParent) return;
+      const cs=getComputedStyle(tt);
+      c.font=cs.fontStyle+' '+cs.fontWeight+' '+cs.fontSize+' '+cs.fontFamily;
+      mx=Math.max(mx, tt.getBoundingClientRect().left-lx+c.measureText(tt.textContent).width);
+    });
+    M.style.setProperty('--lw', Math.max(280, Math.ceil(mx+90))+'px');
+  }
+  const va=()=>{clearTimeout(t); t=setTimeout(misura,150);};
+  new MutationObserver(va).observe(L,{childList:true,subtree:true,characterData:true});
+  addEventListener('resize',va); va();
 })();
 </script>
 </body>
