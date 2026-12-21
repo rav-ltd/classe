@@ -29,6 +29,7 @@
         token = r.access_token; scade = Date.now() + (r.expires_in || 3599) * 1000;
         sessionStorage.setItem(LS('tok'), JSON.stringify({ token, scade }));
         localStorage.setItem(LS('connesso'), '1');
+        ricordaAccount();
         a && a.ok(token);
       },
       error_callback: e => { const a = attesaToken; attesaToken = null; a && a.ko(new Error(e && e.type === 'popup_closed' ? 'The Google window was closed.' : (e && e.message) || 'Google sign-in failed.')); }
@@ -39,8 +40,16 @@
   // senzaRete vale finché, partiti senza rete e senza token, la rete non torna
   let senzaRete = false;
   const inLinea = () => navigator.onLine !== false;
+  // l'indirizzo dell'ultimo account resta in questo browser e va a Google come login_hint: al rientro niente scelta
+  // fra gli account (prova sul Pixel del 22/12: a ogni avvio e ogni ora Google chiedeva quale dei sei account usare)
   function chiediToken(prompt) {      // da chiamare dentro un clic: apre la finestra di Google
-    return new Promise((ok, ko) => { attesaToken = { ok, ko }; tokenClient.requestAccessToken({ prompt }); });
+    const o = { prompt }, em = localStorage.getItem(LS('account'));
+    if (em && !prompt) o.login_hint = em;
+    return new Promise((ok, ko) => { attesaToken = { ok, ko }; tokenClient.requestAccessToken(o); });
+  }
+  function ricordaAccount() {
+    fetch('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)', { headers: { Authorization: 'Bearer ' + token } })
+      .then(r => r.ok ? r.json() : null).then(j => { const em = j && j.user && j.user.emailAddress; if (em) localStorage.setItem(LS('account'), em); }).catch(() => { });
   }
   try { const t = JSON.parse(sessionStorage.getItem(LS('tok')) || 'null'); if (t && t.scade > Date.now() + 120000) { token = t.token; scade = t.scade; } } catch (e) { }
 
@@ -441,7 +450,7 @@
     },
     async esci() {
       try { if (token) google.accounts.oauth2.revoke(token, () => { }); } catch (e) { }
-      token = null; sessionStorage.removeItem(LS('tok')); localStorage.removeItem(LS('connesso')); localStorage.removeItem(LS('modo')); location.reload();
+      token = null; sessionStorage.removeItem(LS('tok')); localStorage.removeItem(LS('connesso')); localStorage.removeItem(LS('modo')); localStorage.removeItem(LS('account')); location.reload();
     }
   };
 

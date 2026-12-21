@@ -1,6 +1,6 @@
 // Texteract installata (Android, Chrome WebAPK): service worker per aprire l'app anche senza rete.
-// Sta in /texteract/sw.js, ambito /texteract/. La versione f3cd47fd6c la scrive costruisci.py (stessa V dei ?v= della pagina).
-const V = 'f3cd47fd6c';
+// Sta in /texteract/sw.js, ambito /texteract/. La versione f529b9c204 la scrive costruisci.py (stessa V dei ?v= della pagina).
+const V = 'f529b9c204';
 const GUSCIO = 'tex-guscio-' + V;          // pagina e file dell'app: si rinnovano a ogni versione
 const PYODIDE = 'tex-pyodide-0.27.2';       // Pyodide da jsDelivr: fisso, cambia solo con la sua versione
 const FILE = ['./', 'index.html', 'config.js', 'texweb.js', 'worker.js', 'gdocs.py', 'docx.py', 'ponte.py',
@@ -33,7 +33,10 @@ self.addEventListener('fetch', e => {
   if (u.origin !== location.origin || !u.pathname.startsWith('/texteract/')) return;
   if (u.pathname.startsWith('/texteract/privacy/')) return;
   // File dell'app: prima la rete (versione fresca), senza rete la cache; i ?v= si ignorano nel confronto.
-  e.respondWith(fetch(r).then(res => {
+  // La pagina si chiede con no-cache: GitHub Pages la tiene 10 minuti nella cache HTTP, e il 21/12 il Pixel
+  // ha riaperto la versione vecchia dopo una pubblicazione.
+  const fresca = r.mode === 'navigate' ? new Request(r, { cache: 'no-cache' }) : r;
+  e.respondWith(fetch(fresca).then(res => {
     if (res.ok) { const copia = res.clone(); caches.open(GUSCIO).then(c => c.put(r, copia)); }
     return res;
   }).catch(async () => (await caches.match(r, { ignoreSearch: true }))
