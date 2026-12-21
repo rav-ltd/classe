@@ -1,6 +1,6 @@
 // Texteract installata (Android, Chrome WebAPK): service worker per aprire l'app anche senza rete.
-// Sta in /texteract/sw.js, ambito /texteract/. La versione f529b9c204 la scrive costruisci.py (stessa V dei ?v= della pagina).
-const V = 'f529b9c204';
+// Sta in /texteract/sw.js, ambito /texteract/. La versione c725254240 la scrive costruisci.py (stessa V dei ?v= della pagina).
+const V = 'c725254240';
 const GUSCIO = 'tex-guscio-' + V;          // pagina e file dell'app: si rinnovano a ogni versione
 const PYODIDE = 'tex-pyodide-0.27.2';       // Pyodide da jsDelivr: fisso, cambia solo con la sua versione
 const FILE = ['./', 'index.html', 'config.js', 'texweb.js', 'worker.js', 'gdocs.py', 'docx.py', 'ponte.py',
