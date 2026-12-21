@@ -19,7 +19,8 @@
   function caricaScript(src) {
     return new Promise((ok, ko) => { const s = document.createElement('script'); s.src = src; s.async = true; s.onload = ok; s.onerror = () => ko(new Error('Could not load ' + src)); document.head.appendChild(s); });
   }
-  const gisPronto = caricaScript('https://accounts.google.com/gsi/client').then(() => {
+  // senza rete lo script di Google non si carica: si riprova quando la rete torna (caricaGis)
+  function caricaGis() { return caricaScript('https://accounts.google.com/gsi/client').then(() => {
     tokenClient = google.accounts.oauth2.initTokenClient({
       client_id: C.clientId, scope: C.scope, callback: r => {
         const a = attesaToken; attesaToken = null;
@@ -32,7 +33,12 @@
       },
       error_callback: e => { const a = attesaToken; attesaToken = null; a && a.ko(new Error(e && e.type === 'popup_closed' ? 'The Google window was closed.' : (e && e.message) || 'Google sign-in failed.')); }
     });
-  });
+  }); }
+  let gisPronto = caricaGis();
+  // senza rete (app installata sul telefono, RAV 21/12): i testi si aprono e si scrivono dalla copia locale;
+  // senzaRete vale finché, partiti senza rete e senza token, la rete non torna
+  let senzaRete = false;
+  const inLinea = () => navigator.onLine !== false;
   function chiediToken(prompt) {      // da chiamare dentro un clic: apre la finestra di Google
     return new Promise((ok, ko) => { attesaToken = { ok, ko }; tokenClient.requestAccessToken({ prompt }); });
   }
@@ -40,6 +46,7 @@
 
   async function tok() {
     if (token && Date.now() < scade - 60000) return token;
+    if (!inLinea() || senzaRete) throw new Error('offline');
     await pronto;                    // se scaduto: velo «Continue» e un clic dell'utente
     if (token && Date.now() < scade - 60000) return token;
     await chiediDiNuovo();
@@ -77,11 +84,14 @@
       catch (e) { accoglienza(esc(e.message)); }
     };
   }
-  function chiediDiNuovo() {
-    return new Promise(ok => {
-      const v = velo(`<div class="tw-box"><h1>Texteract</h1><p class="tw-sub">The Google session has expired. Your text is safe in this window.</p><button class="tw-go">Continue with Google</button></div>`);
-      v.querySelector('.tw-go').onclick = async () => { try { await chiediToken(''); togliVelo(); ok(); } catch (e) { } };
+  let attesaVelo = null;
+  function chiediDiNuovo() {           // un solo velo anche se più chiamate aspettano il token
+    if (attesaVelo) return attesaVelo;
+    attesaVelo = new Promise(ok => {
+      const v = velo(`<div class="tw-box"><h1>Texteract</h1><p class="tw-sub">${sporchi().length ? 'Your changes are saved on this device. Continue with Google to send them to Drive.' : 'The Google session has expired. Your text is safe in this window.'}</p><button class="tw-go">Continue with Google</button></div>`);
+      v.querySelector('.tw-go').onclick = async () => { try { await gisPronto; await chiediToken(''); togliVelo(); attesaVelo = null; ok(); } catch (e) { } };
     });
+    return attesaVelo;
   }
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
@@ -158,7 +168,83 @@
     codaScritture = p.then(() => { inAttesa--; ultima = new Date(); errore = null; }, e => { inAttesa--; errore = e.message; });
     return p;
   }
+  /* ---------------- copia locale e coda verso il Drive (modo Google) ----------------
+     Come la coda del Mac (RAV, 21/12, app installata sul telefono): ogni testo aperto o salvato ha una copia nel
+     browser (localStorage, chiavi texweb.ofl.<nome>: {id, dati, rev, base, sporco, forza}); il salvataggio scrive
+     subito la copia e il Drive la riceve dopo, in coda, riprovando con attese crescenti. «base» è la revisione del
+     Drive dell'ultimo scambio riuscito: se al momento dell'invio il Drive ne ha un'altra, il testo è cambiato altrove
+     e vale la regola di sempre (finestra «The text changed elsewhere»: riaprire o sovrascrivere, con copia in Copie). */
+  const MK = n => LS('ofl.' + n);
+  const mLeggi = n => { try { return JSON.parse(localStorage.getItem(MK(n)) || 'null'); } catch (e) { return null; } };
+  function mScrivi(n, x) {
+    try { localStorage.setItem(MK(n), JSON.stringify(x)); }
+    catch (e) { throw new Error('The browser storage is full: the text could not be kept on this device.'); }
+  }
+  const mNomi = () => Object.keys(localStorage).filter(k => k.startsWith(LS('ofl.'))).map(k => k.slice(LS('ofl.').length));
+  const sporchi = () => mNomi().filter(n => { const x = mLeggi(n); return x && x.sporco; });
+  const nuovoRev = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const conflitti = {};                 // nome -> revisione del Drive trovata diversa dalla base
+  function ricorda(name, id, dati, rev) {   // dopo una lettura dal Drive: copia pulita
+    mScrivi(name, { id, dati, rev, base: rev, sporco: false });
+    cache[name] = { id, dati, revision: rev };
+  }
+  function metti(name, dati, forza) {        // ogni scrittura passa da qui: copia locale, poi coda
+    const x = mLeggi(name) || {}, rev = nuovoRev();
+    const id = x.id || (cache[name] && cache[name].id) || null;
+    mScrivi(name, { id, dati, rev, base: x.base || null, sporco: true, forza: !!(forza || x.forza) });
+    cache[name] = { id, dati, revision: rev };
+    clearTimeout(tManda); tManda = setTimeout(manda, 2500);
+    return rev;
+  }
+  let mandando = false, tManda = null, prove = 0;
+  async function manda() {
+    clearTimeout(tManda); tManda = null;
+    if (mandando || modo !== 'google') return;
+    if (!sporchi().length) { errore = null; return; }
+    if (!inLinea() || senzaRete) { errore = 'offline'; return; }
+    mandando = true;
+    try {
+      for (let giro = 0; giro < 5; giro++) {
+        const lista = sporchi().filter(n => !conflitti[n]);
+        if (!lista.length) break;
+        for (const n of lista) {
+          const x = mLeggi(n); if (!x || !x.sporco) continue;
+          inAttesa++;
+          try {
+            const id = x.id || await idDi(n);
+            if (id && x.base) {
+              const m = await g('GET', `${D}/${id}?fields=appProperties,version`), rv = revDi(m);
+              if (rv !== x.base) {
+                if (!x.forza) { conflitti[n] = rv; continue; }
+                await copia(n, 'backup', (await leggiFile(id)).dati);    // sovrascrivere: la versione del Drive resta in Copie
+              }
+            }
+            const w = await scriviFile(n, x.dati, id);
+            const y = mLeggi(n) || x;
+            if (y.rev === x.rev) mScrivi(n, { id: w.id, dati: x.dati, rev: x.rev, base: w.revision, sporco: false });
+            else mScrivi(n, { ...y, id: w.id, base: w.revision, forza: false });   // salvato di nuovo durante l'invio: resta in coda
+            if (cache[n]) cache[n].id = w.id;
+            ultima = new Date();
+          } finally { inAttesa--; }
+        }
+      }
+      prove = 0;
+      errore = Object.keys(conflitti).length ? 'The text changed elsewhere' : null;
+    } catch (e) {
+      errore = /offline/.test(e.message) ? 'offline' : e.message;
+      prove++; tManda = setTimeout(manda, Math.min(120000, 10000 * 2 ** Math.min(prove - 1, 4)));
+    } finally { mandando = false; }
+  }
+  addEventListener('online', () => {
+    if (modo !== 'google') return;
+    senzaRete = false;
+    if (!tokenClient) gisPronto = caricaGis();
+    gisPronto.then(() => manda(), () => { });
+  });
+  addEventListener('offline', () => { if (modo === 'google') errore = 'offline'; });
+
   async function datiAttuali(name) {
+    if (!cache[name]) { const x = mLeggi(name); if (x) cache[name] = { id: x.id, dati: x.dati, revision: x.rev }; }
     if (!cache[name]) { const id = await idDi(name); if (!id) throw new Error('The text «' + name + '» is not in Drive.'); const r = await leggiFile(id); cache[name] = { id, ...r }; }
     return cache[name];
   }
@@ -202,49 +288,71 @@
 
   const API = {
     async bootstrap() {
-      await pronto; await cart();
+      await pronto; try { await cart(); } catch (e) { }      // senza rete: la cartella si trova dopo
+      setTimeout(manda, 2000);
       setTimeout(() => py('pronto').catch(() => { }), 3000);     // scalda Pyodide in sottofondo
       return { file: localStorage.getItem(LS('ultimo')), remoto: true, ia: { on: false }, dati: 'Drive › Texteract' };
     },
     async list(tutti) {
       const n = nascosti();
-      return (await elenco()).filter(f => tutti ? n.has(f.name) : !n.has(f.name)).map(f => ({ name: f.name, title: f.title, mtime: dataBreve(f.mtime) }));
+      let l = [];
+      try { l = await elenco(); } catch (e) { if (!/offline/.test(e.message)) throw e; }
+      const visti = new Set(l.map(f => f.name));
+      for (const m of mNomi()) if (!visti.has(m)) {          // testi solo su questo dispositivo (senza rete, o non ancora inviati)
+        const x = mLeggi(m) || {}; const d = x.dati || {};
+        l.push({ name: m, title: d.title || m, mtime: d.salvato ? d.salvato + 'Z' : '' });
+      }
+      return l.filter(f => tutti ? n.has(f.name) : !n.has(f.name)).map(f => ({ name: f.name, title: f.title, mtime: f.mtime ? dataBreve(f.mtime) : '' }));
     },
     async nascondi(name, togli = true) { const n = nascosti(); togli ? n.add(name) : n.delete(name); localStorage.setItem(LS('nascosti'), JSON.stringify([...n])); return true; },
     async create(title) {
       title = String(title || '').trim() || 'Senza titolo';
       const base = title.replace(/[\\/\x00]+/g, '-').replace(/^[ .]+|[ .]+$/g, '').slice(0, 80) || 'Senza titolo';
-      const nomi = new Set((await elenco()).map(f => f.name)); let nome = base, k = 2;
+      const nomi = new Set(mNomi());
+      try { (await elenco()).forEach(f => nomi.add(f.name)); } catch (e) { if (!/offline/.test(e.message)) throw e; }
+      let nome = base, k = 2;
       while (nomi.has(nome)) nome = `${base} (${k++})`;
       return { name: nome, title };
     },
     async load(name) {
-      const id = await idDi(name); if (!id) throw new Error('The text «' + name + '» is not in Drive.');
-      const r = await leggiFile(id); cache[name] = { id, ...r };
+      const x = mLeggi(name);
+      let id = null, r = null;
+      try { id = (x && x.id) || await idDi(name); if (id) r = await leggiFile(id); }
+      catch (e) { if (!x || !/offline/.test(e.message)) throw e; }     // senza rete: la copia locale
+      if (r && x && x.sporco && !conflitti[name]) {
+        if (x.base && x.base !== r.revision) conflitti[name] = r.revision;   // cambiato anche altrove: lo dirà il prossimo salvataggio
+        cache[name] = { id, dati: x.dati, revision: x.rev };        // modifiche di qui non ancora inviate: restano, e partono
+        if (!x.id) mScrivi(name, { ...x, id });
+        manda();
+      } else if (r) {
+        if (x && x.sporco) await copia(name, 'versione di questo dispositivo', x.dati);   // «Open the new version»: la nostra resta in Copie
+        delete conflitti[name];
+        ricorda(name, id, r.dati, r.revision);
+      } else if (x) cache[name] = { id: x.id, dati: x.dati, revision: x.rev };
+      else throw new Error('The text «' + name + '» is not in Drive.');
       localStorage.setItem(LS('ultimo'), name);
-      const d = r.dati;
-      return { project: d.project || { sections: [] }, tabLevel: d.tabLevel || 0, revision: r.revision, title: d.title || name, name, doc: d.doc || null, gdoc: d.gdocs ? d.gdocs.url : null };
+      const d = cache[name].dati;
+      return { project: d.project || { sections: [] }, tabLevel: d.tabLevel || 0, revision: cache[name].revision, title: d.title || name, name, doc: d.doc || null, gdoc: d.gdocs ? d.gdocs.url : null };
     },
-    save(name, project, baseRevision, opts) {
+    async save(name, project, baseRevision, opts) {
       opts = opts || {};
-      return inCoda(async () => {
-        const c = cache[name];
-        let id = c ? c.id : await idDi(name), vecchio = c ? c.dati : {};
-        if (id && baseRevision) {
-          const m = await g('GET', `${D}/${id}?fields=appProperties,version`);
-          if (revDi(m) !== String(baseRevision)) { return { conflict: true, revision: revDi(m) }; }
-        }
-        if (id && opts.backup) await copia(name, 'backup', vecchio);
-        const d = { v: 1, title: opts.title || vecchio.title || name, tabLevel: opts.tabLevel || 0, doc: vecchio.doc || null, project, salvato: new Date().toISOString().slice(0, 19) };
-        if (vecchio.gdocs) d.gdocs = vecchio.gdocs;
-        const r = await scriviFile(name, d, id);
-        cache[name] = { id: r.id, dati: d, revision: r.revision };
-        localStorage.setItem(LS('ultimo'), name);
-        return { ok: true, revision: r.revision };
-      });
+      const x = mLeggi(name), c = cache[name] || (x && { id: x.id, dati: x.dati, revision: x.rev });
+      const vecchio = (c && c.dati) || {};
+      if (baseRevision && (conflitti[name] || (c && String(c.revision) !== String(baseRevision))))
+        return { conflict: true, revision: c ? c.revision : null };
+      const forza = !baseRevision;                         // «Overwrite»: si manda anche se il Drive è cambiato
+      if (forza) delete conflitti[name];
+      const d = { v: 1, title: opts.title || vecchio.title || name, tabLevel: opts.tabLevel || 0, doc: vecchio.doc || null, project, salvato: new Date().toISOString().slice(0, 19) };
+      if (vecchio.gdocs) d.gdocs = vecchio.gdocs;
+      const rev = metti(name, d, forza);
+      localStorage.setItem(LS('ultimo'), name);
+      return { ok: true, revision: rev };
     },
-    async sync() { await codaScritture; return { su: { ok: true }, giu: { ok: true } }; },
-    async syncStato() { return { remoto: true, coda: inAttesa, ultima: ultima && hm(ultima), errore }; },
+    async sync() { await manda(); await codaScritture; return { su: { ok: true }, giu: { ok: true } }; },
+    async syncStato() {
+      const n = sporchi().length;
+      return { remoto: true, coda: Math.max(n, inAttesa), ultima: ultima && hm(ultima), errore: errore || (n && (!inLinea() || senzaRete) ? 'offline' : null) };
+    },
     async batteria() {
       try { const b = await navigator.getBattery(); if (b.charging && b.level === 1 && b.chargingTime === 0 && b.dischargingTime === Infinity) return null;
         return { carica: Math.round(b.level * 100), stato: b.charging ? (b.level >= 1 ? 'Full' : 'Charging') : 'Discharging' }; } catch (e) { return null; }
@@ -265,18 +373,19 @@
       const vecchio = cache[name].dati;
       if (vecchio.project && vecchio.project.lingua) r.project.lingua = vecchio.project.lingua;
       const d = { ...vecchio, project: r.project, gdocs: r.stato, salvato: new Date().toISOString().slice(0, 19) };
-      await inCoda(async () => { const w = await scriviFile(name, d, cache[name].id); cache[name] = { id: w.id, dati: d, revision: w.revision }; });
+      metti(name, d); await manda();
       return API.load(name);
     },
     async docScollega(name) {
       const c = await datiAttuali(name);
-      if (c.dati.gdocs) { const d = { ...c.dati }; delete d.gdocs; await inCoda(async () => { const w = await scriviFile(name, d, c.id); cache[name] = { id: w.id, dati: d, revision: w.revision }; }); }
+      if (c.dati.gdocs) { const d = { ...c.dati }; delete d.gdocs; metti(name, d); }
       return { ok: true };
     },
     async docSync(name, scelte) {
       let c; try { c = await datiAttuali(name); } catch (e) { return { offline: true }; }
       if (!c.dati.gdocs) return { collegato: false };
       if (inAttesa) return { occupato: true };
+      if (!inLinea() || senzaRete) return { offline: true };
       const rev0 = c.revision;
       let r;
       try { r = JSON.parse(await py('giro', await tok(), JSON.stringify(c.dati.gdocs), JSON.stringify(c.dati.project || {}), scelte ? JSON.stringify(scelte) : '')); }
@@ -288,7 +397,7 @@
       if (r.cambiato && att.revision !== rev0) return { occupato: true };
       const d = { ...att.dati, gdocs: r.stato };
       if (r.cambiato) { d.project = r.project; d.salvato = new Date().toISOString().slice(0, 19); }
-      await inCoda(async () => { const w = await scriviFile(name, d, att.id); cache[name] = { id: w.id, dati: d, revision: w.revision }; });
+      metti(name, d);
       return { cambiato: !!r.cambiato, project: r.project, revision: cache[name].revision, ora: ora(), scritto: r.scritto };
     },
     // link incollato (RAV, 21/12: «permetti di aprire google docs da link copiato»). Con drive.file Texteract apre
@@ -314,9 +423,9 @@
       const a = await API.accessoDoc(link); if (!a) return null;
       const nome = (await API.create(a.name)).name;
       const d = { v: 1, title: a.name, tabLevel: 0, doc: null, project: { sections: [] }, salvato: new Date().toISOString().slice(0, 19) };
-      await inCoda(async () => { const w = await scriviFile(nome, d, null); cache[nome] = { id: w.id, dati: d, revision: w.revision }; });
+      cache[nome] = { id: null, dati: d, revision: null };       // nel Drive solo se il collegamento riesce
       try { await API.docCollega(nome, a.id); }
-      catch (e) { try { await g('DELETE', `${D}/${cache[nome].id}`); } catch (e2) { } delete cache[nome]; throw e; }
+      catch (e) { delete cache[nome]; localStorage.removeItem(MK(nome)); throw e; }
       return nome;
     },
     async scegliDoc() { const f = await picker('doc'); return f ? f.id : null; },
@@ -327,7 +436,7 @@
       if (!dati || !dati.project) throw new Error('This file is not a Texteract text.');
       const nome = (await API.create(dati.title || f.name.replace(/\.json$/, ''))).name;
       delete dati.gdocs;
-      await inCoda(async () => { const w = await scriviFile(nome, dati, null); cache[nome] = { id: w.id, dati, revision: w.revision }; });
+      metti(nome, dati);
       return nome;
     },
     async esci() {
@@ -396,7 +505,7 @@
   /* ---------------- file su questo computer (tutti e due i modi) ---------------- */
   async function datiPerFile(name) {
     if (modo === 'locale') { const x = locLeggi(name); if (!x) throw new Error('No text open.'); return x.dati; }
-    await codaScritture; const c = await datiAttuali(name); const d = { ...c.dati }; delete d.gdocs; return d;
+    const c = await datiAttuali(name); const d = { ...c.dati }; delete d.gdocs; return d;
   }
   API.scaricaFile = async name => {
     const d = await datiPerFile(name);
@@ -414,7 +523,7 @@
         const c = await TEXWEB.chiama('api_create', [dati.title || f.name.replace(/\.json$/i, '')]);
         dati.title = dati.title || c.title;
         if (modo === 'locale') locScrivi(c.name, dati);
-        else await inCoda(async () => { const w = await scriviFile(c.name, dati, null); cache[c.name] = { id: w.id, dati, revision: w.revision }; });
+        else metti(c.name, dati);
         ok(c.name);
       } catch (e) { ko(e); }
     };
@@ -442,10 +551,15 @@
   const segnaLoc = () => document.body && document.body.classList.toggle('twloc', modo === 'locale');
   document.body ? segnaLoc() : document.addEventListener('DOMContentLoaded', segnaLoc);
   if (modo === 'locale') sbloccaPronto();
+  const partiSenzaRete = () => { senzaRete = true; errore = 'offline'; sbloccaPronto(); };
   gisPronto.then(() => {
     if (modo === 'locale') return;
     if (token) sbloccaPronto();
+    else if (modo === 'google' && !inLinea() && mNomi().length) partiSenzaRete();
     else if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => accoglienza());
     else accoglienza();
-  }, e => { if (modo === 'locale') return; velo(`<div class="tw-box"><h1>Texteract</h1><p class="tw-err">Google sign-in could not be loaded. Check the connection and reload the page.</p></div>`); });
+  }, e => {
+    if (modo === 'locale') return;
+    if (modo === 'google' && mNomi().length) return partiSenzaRete();     // Google non raggiungibile: si lavora sulla copia locale
+    velo(`<div class="tw-box"><h1>Texteract</h1><p class="tw-err">Google sign-in could not be loaded. Check the connection and reload the page.</p></div>`); });
 })();
