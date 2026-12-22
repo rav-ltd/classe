@@ -400,7 +400,7 @@
       const r = JSON.parse(await py('collega', await tok(), docId));
       await copia(name, 'prima del collegamento al Doc', c.dati);
       const vecchio = cache[name].dati;
-      if (vecchio.project && vecchio.project.lingua) r.project.lingua = vecchio.project.lingua;
+      for (const k of ['lingua', 'obiettivo']) if (vecchio.project && vecchio.project[k]) r.project[k] = vecchio.project[k];
       const d = { ...vecchio, project: r.project, gdocs: r.stato, salvato: new Date().toISOString().slice(0, 19) };
       metti(name, d); await manda();
       return API.load(name);

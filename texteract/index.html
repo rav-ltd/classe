@@ -344,7 +344,12 @@ body.solotesto #colbtn.inmain{left:10px;background:var(--bg)}
 .urgrp .btn:not(:disabled):hover{color:var(--accent)}
 .urgrp .btn svg{vertical-align:middle}
 .urgrp .btn:disabled{color:#4a4a46;opacity:1}
-#bttot{color:#8a8a84;font-size:12px;margin-right:12px;font-variant-numeric:tabular-nums}
+#bttot{color:#8a8a84;font-size:12px;margin-right:12px;font-variant-numeric:tabular-nums;cursor:pointer}
+#bttot:hover{color:#cfcfc8}
+#bttot .obinp{width:110px;font-size:12px;background:#111;color:#e8e8e2;border:1px solid #444;border-radius:4px;padding:2px 6px}
+svg.lucc{margin-left:4px;vertical-align:-1px;color:var(--accent)}
+.sh .bt .oltre{color:#e07a66}
+.mirror .ol{color:#e07a66}
 .absrow{padding:3px 26px 3px 33px;font-size:13px;color:var(--accent);cursor:pointer;line-height:1.5}
 .absrow:hover{background:#111}
 #branch .sec.abs{margin-bottom:12px}
@@ -383,7 +388,7 @@ textarea.stitle{resize:none;overflow:hidden;line-height:1.3;padding:0;flex:1 1 2
 </head>
 <body>
 <div id="texsplash"></div>
-<script src="config.js?v=9da29016f3"></script><script>window.TEX_WEB_V="9da29016f3";</script><script src="texweb.js?v=9da29016f3"></script>
+<script src="config.js?v=ded8da91bb"></script><script>window.TEX_WEB_V="ded8da91bb";</script><script src="texweb.js?v=ded8da91bb"></script>
 <script>
 function texLogoHTML(){ return '<div class="texlogo"><canvas width="240" height="240"></canvas><div class="texname">texteract</div></div>'; }
 function texLogo(cv){
@@ -551,7 +556,7 @@ function serialize(){
     }),
     sections: s.sections.map(ser)
   });
-  return {v:1, titolo:P.titolo||'', abstract:(P.abs ? embedAI(P.abs.blocks[0].text,P.abs.blocks[0].ai) : (P.abstract||'')), lingua:linguaCorr(), inizi:P.inizi||[1,1,1,1], sections:P.sections.map(ser)};
+  return {v:1, titolo:P.titolo||'', abstract:(P.abs ? embedAI(P.abs.blocks[0].text,P.abs.blocks[0].ai) : (P.abstract||'')), lingua:linguaCorr(), inizi:P.inizi||[1,1,1,1], obiettivo:P.obiettivo||0, sections:P.sections.map(ser)};
 }
 function fromServer(p){
   const cs = s => ({
@@ -662,13 +667,14 @@ let searchQ='', curHit=null;     // curHit = {id,start,end}
 function mirrorHTML(b){
   const t=b.text, n=t.length, cls=new Array(n).fill(0), D=display(t);
   if(b.kind!=='notes'){ scanFlags(t,cls); scanFormat(t,cls); (b.ai||[]).forEach(([s,e])=>{ for(let i=s;i<e && i<n;i++) cls[i]|=1; }); }
+  if(b.kind!=='notes' && OLTRE[b.id]!==undefined) for(let i=OLTRE[b.id];i<n;i++) cls[i]|=256;
   if(searchQ) matchesIn(t,searchQ).forEach(([s,e])=>{ const cur=curHit && curHit.id===b.id && curHit.start===s; for(let i=s;i<e;i++) cls[i]|=cur?32:16; });
   let h='', i=0;
   while(i<n){
     let j=i+1; while(j<n && cls[j]===cls[i]) j++;
     const c=cls[i], seg=esc(D.slice(i,j));
     if(!c) h+=seg;
-    else { const k=[]; if(c&1)k.push('ai'); if(c&2)k.push('it'); if(c&4)k.push('mk'); if(c&8)k.push('st'); if(c&16)k.push('hl'); if(c&32)k.push('cur'); if(c&64)k.push('bd'); if(c&128)k.push('hy'); h+=`<span class="${k.join(' ')}">${(c&2) ? seg.split(/(\s+)/).map(w=>w && !/^\s+$/.test(w) ? '<span class="itw">'+w+'</span>' : w).join('') : seg}</span>`; }
+    else { const k=[]; if(c&1)k.push('ai'); if(c&2)k.push('it'); if(c&4)k.push('mk'); if(c&8)k.push('st'); if(c&16)k.push('hl'); if(c&32)k.push('cur'); if(c&64)k.push('bd'); if(c&128)k.push('hy'); if(c&256)k.push('ol'); h+=`<span class="${k.join(' ')}">${(c&2) ? seg.split(/(\s+)/).map(w=>w && !/^\s+$/.test(w) ? '<span class="itw">'+w+'</span>' : w).join('') : seg}</span>`; }
     i=j;
   }
   h = h.replace(/([\uFE00-\uFE0E]+)\t/g, (m,v)=>`<span class="lm" data-m="${esc(lsBul(lsDecode(v)))}">${m}</span>`);
@@ -1917,13 +1923,30 @@ function stLarghezza(){
     const nw=Math.max(40,Math.min(w,max))+'px'; if(t.style.width!==nw){ t.style.width=nw; if(typeof fitTitle==='function') fitTitle(t); }
   });
 }
+const LUCCHETTO='<svg class="lucc" viewBox="0 0 10 12" width="9" height="11" aria-label="target"><path d="M2.5 5V3.5a2.5 2.5 0 0 1 5 0V5" fill="none" stroke="currentColor" stroke-width="1.3"/><rect x="1" y="5" width="8" height="6.2" rx="1.2" fill="currentColor"/></svg>';
+function obiettivoDa(v){ v=String(v||'').trim().toLowerCase().replace(/\s/g,'').replace(',','.'); if(!v) return 0; const m=v.match(/^(\d+(?:\.\d+)?)(k?)$/); if(!m) return null; return Math.round(parseFloat(m[1])*(m[2]?1000:1)); }
+function obiettivoCampo(){ const T=$('#bttot'); if(!T || T.querySelector('input')) return;
+  const O=+P.obiettivo||0; T.innerHTML='<input class="obinp" placeholder="target, e.g. 24k" value="'+(O?(O%1000?O:O/1000+'k'):'')+'">'; const i=T.firstChild; i.focus(); i.select();
+  let fatto=false; const fine=ok=>{ if(fatto) return; fatto=true; if(ok){ const v=obiettivoDa(i.value); if(v===null){ toast('Write the target as 24k or 24000; leave it empty to remove it.'); } else if(v!==(+P.obiettivo||0)){ P.obiettivo=v; changed(); } } btConta(); stLarghezza(); };
+  i.addEventListener('keydown',e=>{ if(e.key==='Enter'){ e.preventDefault(); fine(true); } else if(e.key==='Escape'){ e.preventDefault(); fine(false); } e.stopPropagation(); });
+  i.addEventListener('blur',()=>fine(true)); }
+document.addEventListener('click',e=>{ const T=e.target.closest && e.target.closest('#bttot'); if(T && !e.target.closest('input')) obiettivoCampo(); });
+let OLTRE={};
+function oltreDa(t,k){ let lo=0, hi=t.length; while(lo<hi){ const m=(lo+hi)>>1; if(btTesto(t.slice(0,m+1)).length>k) hi=m; else lo=m+1; } return lo; }
+function oltreAggiorna(per,liv,quota){ const nuovo={};
+  (function giro(l){ l.forEach(s=>{ const x=per[s.id]; if(x){ const v=liv[x[1]], L=quota[s.id]!==undefined ? quota[s.id] : (v.length>1 ? v.reduce((a,b)=>a+b,0)/v.length : undefined);
+    if(L!==undefined){ let rest=Math.floor(L); s.blocks.forEach(b=>{ if(b.kind==='notes') return; const n=btTesto(b.text).length; if(n>rest){ nuovo[b.id]=oltreDa(b.text,rest); rest=0; } else rest-=n; }); } }
+    giro(s.sections); }); })(P.sections);
+  const vecchio=OLTRE; OLTRE=nuovo; new Set([...Object.keys(vecchio),...Object.keys(nuovo)]).forEach(id=>{ if(vecchio[id]!==nuovo[id]) renderMirror(id); }); }
 function btConta(){
   const per={}, liv={};
   (function giro(l,d){ let tot=0; l.forEach(s=>{ let n=0; s.blocks.forEach(b=>{ if(b.kind!=='notes') n+=btTesto(b.text).length; }); n+=giro(s.sections,d+1); per[s.id]=[n,d]; (liv[d]=liv[d]||[]).push(n); tot+=n; }); return tot; })(P.sections,0);
   const f=n=>n<950?(n/1000).toFixed(1).replace('.',',')+'k':Math.round(n/1000)+'k';   // RAV: «basta 8k/24k»
-  { const T=$('#bttot'); if(T){ const n=(P.sections||[]).reduce((a,s)=>a+((per[s.id]||[0])[0]),0); T.textContent=f(n); T.title='Characters in the whole text: '+n.toLocaleString('en-US'); } }
+  { const T=$('#bttot'); if(T){ const n=(P.sections||[]).reduce((a,s)=>a+((per[s.id]||[0])[0]),0); const O=+P.obiettivo||0; if(O){ T.innerHTML=f(n)+' / '+f(O)+LUCCHETTO; T.title='Characters written / target (click to change or remove the target)'; } else { T.textContent=f(n); T.title='Characters in the whole text: '+n.toLocaleString('en-US')+' (click to set a target)'; } } }
+  const quota={}; if(+P.obiettivo){ (function giu(l,q){ if(!l.length) return; const x=q/l.length; l.forEach(s=>{ quota[s.id]=x; giu(s.sections,x); }); })(P.sections,+P.obiettivo); }
+  oltreAggiorna(per,liv,quota);
   document.querySelectorAll('#branch .bt[data-bt]').forEach(el=>{ const x=per[el.dataset.bt]; if(!x){ el.textContent=''; return; }
-    const v=liv[x[1]], m=v.reduce((a,b)=>a+b,0)/v.length; el.innerHTML=f(x[0])+'<i class="btsep"></i>'+f(m); el.title='Characters in the section, subsections included | average of the '+v.length+' sections at this level'; });
+    const v=liv[x[1]], m=v.reduce((a,b)=>a+b,0)/v.length; if(quota[el.dataset.bt]!==undefined){ el.innerHTML='<span class="btn1'+(x[0]>quota[el.dataset.bt]?' oltre':'')+'">'+f(x[0])+'</span><i class="btsep"></i>'+f(quota[el.dataset.bt])+LUCCHETTO; el.title='Characters in the section, subsections included | its share of the target'; return; } el.innerHTML='<span class="btn1'+(v.length>1 && x[0]>m?' oltre':'')+'">'+f(x[0])+'</span><i class="btsep"></i>'+f(m); el.title='Characters in the section, subsections included | average of the '+v.length+' sections at this level'; });
 }
 // RAV, 20/12: «precisa le funzioni principali (tra cui correzione) ed eventualmente gli ultimi aggiornamenti, pensa sempre a numerare la versione».
 // A ogni modifica: versione nuova in testa a TEX_NOVITA (la prima riga è la versione corrente).
