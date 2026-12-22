@@ -388,7 +388,7 @@ textarea.stitle{resize:none;overflow:hidden;line-height:1.3;padding:0;flex:1 1 2
 </head>
 <body>
 <div id="texsplash"></div>
-<script src="config.js?v=ded8da91bb"></script><script>window.TEX_WEB_V="ded8da91bb";</script><script src="texweb.js?v=ded8da91bb"></script>
+<script src="config.js?v=4dc438252e"></script><script>window.TEX_WEB_V="4dc438252e";</script><script src="texweb.js?v=4dc438252e"></script>
 <script>
 function texLogoHTML(){ return '<div class="texlogo"><canvas width="240" height="240"></canvas><div class="texname">texteract</div></div>'; }
 function texLogo(cv){
@@ -2147,8 +2147,11 @@ body.tel .trow.telmenu .mv,body.tel .trow.telmenu .x{z-index:2}
 body.tel .trow .tw{font-size:26px!important}
 body.tel .tadd .addfirst{font-size:24px;padding:6px 14px}
 body.tel #top{flex-wrap:nowrap;gap:6px;padding:6px 8px;overflow:hidden}
-body.tel #brand,body.tel #bttot,body.tel #ora,body.tel #syncbtn,body.tel #q,body.tel #lingbtn,body.tel #top .fmt:not(.urgrp){display:none!important}
+body.tel #brand,body.tel #bttot,body.tel #ora,body.tel #bat,body.tel #expbtn,body.tel #syncbtn,body.tel #q,body.tel #lingbtn,body.tel #top .fmt:not(.urgrp){display:none!important}
 body.tel #top .btn{padding-left:9px;padding-right:9px}
+/* RAV, 22/12: «nella app cellulare non ho bisogno della batteria ne credo del menu export»: senza batteria ed Export i pulsanti respirano */
+body.tel #top{gap:12px;padding:8px 12px}
+body.tel #top .btn{min-height:40px;padding-left:14px;padding-right:14px;font-size:15px}
 body.tel.dragging #ghost{font-size:17px}
 </style>
 <script>
@@ -2287,5 +2290,23 @@ body.tel.dragging #ghost{font-size:17px}
 })();
 </script>
 <script>if('serviceWorker' in navigator) addEventListener('load', () => navigator.serviceWorker.register('sw.js'));</script>
+<script>
+(function(){
+  let nuova=false, inCorso=false;
+  const sicuro=()=>{ const a=document.activeElement; return !document.hidden && !document.body.classList.contains('telnota-on')
+    && !(a && (/INPUT|TEXTAREA/.test(a.tagName) || a.isContentEditable)) && !document.querySelector('#dlg[open]'); };
+  const prova=()=>{ if(!nuova || !sicuro()) return; nuova=false;
+    try{ window.TEXTEL && TEXTEL.salva(); }catch(e){}
+    setTimeout(()=>location.reload(), 900); };
+  const controlla=async()=>{ if(inCorso || !navigator.onLine) return; inCorso=true;
+    try{ const reg=navigator.serviceWorker && await navigator.serviceWorker.getRegistration(); if(reg) reg.update().catch(()=>{});
+      const t=await (await fetch('./?nv='+Date.now(),{cache:'no-store'})).text(), m=t.match(/TEX_WEB_V="([0-9a-f]+)"/);
+      if(m && window.TEX_WEB_V && m[1]!==window.TEX_WEB_V){ nuova=true; prova(); } }catch(e){} finally{ inCorso=false; } };
+  document.addEventListener('visibilitychange',()=>{ if(!document.hidden){ controlla(); prova(); } });
+  if(navigator.serviceWorker) navigator.serviceWorker.addEventListener('controllerchange',controlla);
+  document.addEventListener('focusout',()=>setTimeout(prova,300)); addEventListener('popstate',()=>setTimeout(prova,300));
+  setInterval(()=>{ if(!document.hidden) controlla(); }, 30*60*1000);
+})();
+</script>
 </body>
 </html>
