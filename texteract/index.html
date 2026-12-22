@@ -403,7 +403,7 @@ textarea.stitle{resize:none;overflow:hidden;line-height:1.3;padding:0;flex:1 1 2
 </head>
 <body>
 <div id="texsplash"></div>
-<script src="config.js?v=fbe87978ba"></script><script>window.TEX_WEB_V="fbe87978ba";</script><script src="texweb.js?v=fbe87978ba"></script>
+<script src="config.js?v=f406fa3b38"></script><script>window.TEX_WEB_V="f406fa3b38";</script><script src="texweb.js?v=f406fa3b38"></script>
 <script>
 function texLogoHTML(){ return '<div class="texlogo"><canvas width="240" height="240"></canvas><div class="texname">texteract</div></div>'; }
 function texLogo(cv){
@@ -463,7 +463,7 @@ function texLogo(cv){
         <button class="btn sm" id="addsub">+ sotto</button>
       </div>
       <div id="tree"></div>
-      <div id="appunti" class="chiuso"><button class="aph" id="aph" title="Scratchpad: notes that don't fit anywhere else in the text; saved with the text, not sent to the Doc">Scratchpad</button><textarea id="aptx" spellcheck="false" placeholder="Anything that doesn't fit elsewhere in the text…"></textarea></div>
+      <div id="appunti" class="chiuso"><button class="aph" id="aph" title="Scratchpad: notes that don't fit anywhere else in the text; saved with the text and, if the text is linked to a Google Doc, in its «Appunti» tab">Scratchpad</button><textarea id="aptx" spellcheck="false" placeholder="Anything that doesn't fit elsewhere in the text…"></textarea></div>
     </aside>
     <section class="col" id="right">
       <div class="colhead"><span class="t">Blocchi <span id="bpath"></span></span>
@@ -1096,7 +1096,7 @@ $('#tree').addEventListener('dblclick', e=>{
   let done=false;
   const fin=ok=>{ if(done) return; done=true; if(ok){ s.title=inp.value; changed(); } renderTree(); const st=document.querySelector(`.stitle[data-id="${s.id}"]`); if(st) st.value=s.title; };
   inp.addEventListener('blur',()=>fin(true));
-  inp.addEventListener('keydown',ev=>{ if(ev.key==='Enter') fin(true); else if(ev.key==='Escape') fin(false); });
+  inp.addEventListener('keydown',ev=>{ if(ev.key==='Enter'){ ev.preventDefault(); fin(true); if(!ev.shiftKey && !ev.isComposing) invioTitolo(s.id,'sinistra'); } else if(ev.key==='Escape'){ fin(false); setTimeout(togliVuota,200); } });
 });
 
 /* ================= eventi: colonna destra ================= */
@@ -1117,7 +1117,7 @@ branch.addEventListener('input', e=>{
 });
 branch.addEventListener('keydown', e=>{
   if(e.key==='Enter' && e.target.classList.contains('btitle')){ e.preventDefault(); const ta=e.target.closest('.blk').querySelector('.btext'); if(ta){ const blk=e.target.closest('.blk'); if(blk.classList.contains('col')) toggleCollapse(blk.dataset.id); ta.focus(); } }
-  if(e.key==='Enter' && e.target.classList.contains('stitle')){ e.preventDefault(); e.target.blur(); }
+  if(e.key==='Enter' && e.target.classList.contains('stitle')){ e.preventDefault(); const id=e.target.dataset.id; e.target.blur(); if(!e.shiftKey && !e.isComposing) invioTitolo(id,'destra'); }
   if(e.target.classList.contains('btext') && (e.ctrlKey||e.metaKey)){
     const k=e.key.toLowerCase();
     if(k==='i'){ e.preventDefault(); toggleItalic(e.target); }
@@ -1708,6 +1708,26 @@ function goToSec(id){ const x=document.querySelector(`#branch .sec[data-id="${id
 /* un solo «+»: nuova sezione allo stesso livello; poi si sposta dentro o fuori */
 const subH = s => 1 + Math.max(0, ...s.sections.map(subH));
 function nuovaDopo(list,i){ pushUndo(); const s=mkSec(''); list.splice(i,0,s); sel=s.id; reindex(); renderAll(); changed(); goToSec(s.id); focusEl(`.stitle[data-id="${s.id}"]`); }
+let nuovaVuota=null;
+function vuota(sec){ return !(sec.title||'').trim() && !(sec.sections||[]).length && !(sec.blocks||[]).some(b=>(b.text||'').trim()||(b.title||'').trim()); }
+function invioTitolo(id,dove){
+  const e=secMap.get(id); if(!e) return;
+  if(nuovaVuota===id && vuota(e.sec)){ setTimeout(togliVuota,0); return; }      // Invio su una riga nuova ancora vuota: finisce lì
+  addHere(id); const n=sel; nuovaVuota=n;
+  if(dove==='sinistra') setTimeout(()=>{ const tt=document.querySelector(`#tree .trow[data-id="${n}"] .tt`); if(tt){ tt.scrollIntoView({block:'nearest'}); tt.dispatchEvent(new MouseEvent('dblclick',{bubbles:true})); } },60);
+}
+function togliVuota(){
+  const id=nuovaVuota; if(!id) return;
+  const a=document.activeElement;
+  if(a && ((a.dataset && a.dataset.id===id) || (a.closest && a.closest(`#tree .trow[data-id="${id}"]`)))) return;   // si scrive ancora lì
+  nuovaVuota=null;
+  const e=secMap.get(id); if(!e || !vuota(e.sec)) return;
+  const list=e.parent?e.parent.sections:P.sections; list.splice(list.indexOf(e.sec),1);
+  if(sel===id) sel=null;
+  reindex(); renderAll(); changed();
+}
+document.addEventListener('focusout',ev=>{ const t=ev.target; if(!nuovaVuota || !t || !t.closest) return;
+  if((t.classList.contains('stitle') && t.dataset.id===nuovaVuota) || t.closest(`#tree .trow[data-id="${nuovaVuota}"]`)) setTimeout(togliVuota,200); },true);
 function addHere(id){ const e=secMap.get(id); if(!e) return; nuovaDopo(e.parent?e.parent.sections:P.sections, e.index+1); }
 window.TEXTEL={dispon(id){ const e=secMap.get(id); if(!e) return {out:false,inn:false}; return {out:!!e.parent, inn:e.index>0 && e.depth+subH(e.sec)<=MAXD}; },piu(id){ const e=secMap.get(id); if(!e) return null; const n=(e.parent?e.parent.sections:P.sections).length, prima=new Set(secMap.keys()); if(n<=3 || e.depth>=MAXD) addHere(id); else addChildSection(id); const nuovo=[...secMap.keys()].find(k=>!prima.has(k)); if(nuovo){ sel=nuovo; renderTree(); } return nuovo||null; },testo(id){ if(id==='abs'){ if(!P.abs) reindex(); return {title:'Abstract', text:P.abs.blocks[0].text}; } const e=secMap.get(id); if(!e) return null; return {title:e.sec.title||'', text:e.sec.blocks.filter(b=>b.kind!=='notes').map(b=>b.text).filter(t=>t.trim()).join('\n\n')}; },scrivi(id,v){ const c=TEXTEL.testo(id); if(!c || c.text===v) return false; pushUndo(); if(id==='abs'){ const b=P.abs.blocks[0]; b.text=v; b.ai=[]; } else { const s=secMap.get(id).sec, tb=s.blocks.filter(b=>b.kind!=='notes');  if(!tb.length){ s.blocks.unshift(mkBlk('',v)); } else { tb[0].text=v; tb[0].ai=[]; if(tb.length>1){ tb[0].notes=[]; s.blocks=s.blocks.filter(b=>b===tb[0]||b.kind==='notes'); } } } reindex(); renderAll(); changed(); return true; },assicura(id){ const s=id==='abs'?P.abs:(secMap.get(id)||{}).sec; if(!s || s.blocks.some(b=>b.kind!=='notes')) return; s.blocks.unshift(mkBlk('','')); reindex(); renderBranch(); },salva(){ flushSave(); } };
 $('#tree').addEventListener('click',e=>{ if(e.target.closest('.addfirst')) nuovaDopo(P.sections, P.sections.length); });
