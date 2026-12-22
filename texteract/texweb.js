@@ -442,7 +442,10 @@
       let c; try { c = await datiAttuali(name); } catch (e) { return { offline: true }; }
       if (!c.dati.gdocs) return { collegato: false };
       if (inAttesa) return { occupato: true };
-      if (!inLinea() || senzaRete) return { offline: true };
+      if (!inLinea()) return { offline: true };
+      // senza token (chiesto solo quando c'è da mandare) la rete c'è: niente «Doc: offline», il giro riprova da solo
+      // (RAV, 22/12: «non capisco perche di fianco all'icona doc appare la scritta doc offline»)
+      if (senzaRete) return { occupato: true };
       const rev0 = c.revision;
       let r;
       try { r = JSON.parse(await py('giro', await tok(), JSON.stringify(c.dati.gdocs), JSON.stringify(c.dati.project || {}), scelte ? JSON.stringify(scelte) : '')); }
