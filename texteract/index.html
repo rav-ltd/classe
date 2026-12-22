@@ -403,7 +403,7 @@ textarea.stitle{resize:none;overflow:hidden;line-height:1.3;padding:0;flex:1 1 2
 </head>
 <body>
 <div id="texsplash"></div>
-<script src="config.js?v=8eb03c1022"></script><script>window.TEX_WEB_V="8eb03c1022";</script><script src="texweb.js?v=8eb03c1022"></script>
+<script src="config.js?v=bba4abbb87"></script><script>window.TEX_WEB_V="bba4abbb87";</script><script src="texweb.js?v=bba4abbb87"></script>
 <script>
 function texLogoHTML(){ return '<div class="texlogo"><canvas width="240" height="240"></canvas><div class="texname">texteract</div></div>'; }
 function texLogo(cv){
@@ -684,7 +684,7 @@ let searchQ='', curHit=null;     // curHit = {id,start,end}
 function mirrorHTML(b){
   const t=b.text, n=t.length, cls=new Array(n).fill(0), D=display(t);
   if(b.kind!=='notes'){ scanFlags(t,cls); scanFormat(t,cls); (b.ai||[]).forEach(([s,e])=>{ for(let i=s;i<e && i<n;i++) cls[i]|=1; }); }
-  if(b.kind!=='notes' && OLTRE[b.id]!==undefined) for(let i=OLTRE[b.id];i<n;i++) cls[i]|=256;
+  if(b.kind!=='notes' && OLTRE[b.id]!==undefined) for(let i=OLTRE[b.id], fine=Math.min(n,btCorpo(b.text).length);i<fine;i++) cls[i]|=256;
   if(searchQ) matchesIn(t,searchQ).forEach(([s,e])=>{ const cur=curHit && curHit.id===b.id && curHit.start===s; for(let i=s;i<e;i++) cls[i]|=cur?32:16; });
   let h='', i=0;
   while(i<n){
@@ -1988,10 +1988,11 @@ function obiettivoCampo(){ const T=$('#bttot'); if(!T || T.querySelector('input'
   i.addEventListener('blur',()=>fine(true)); }
 document.addEventListener('click',e=>{ const T=e.target.closest && e.target.closest('#bttot'); if(T && !e.target.closest('input')) obiettivoCampo(); });
 let OLTRE={};
+function btCorpo(t){ t=String(t||''); const m=t.match(/(^|\n)[ \t]*[—–-][ \t]*(\n|$)/); return m ? t.slice(0,m.index) : t; }
 function oltreDa(t,k){ let lo=0, hi=t.length; while(lo<hi){ const m=(lo+hi)>>1; if(btTesto(t.slice(0,m+1)).length>k) hi=m; else lo=m+1; } return lo; }
 function oltreAggiorna(per,liv,quota){ const nuovo={};
   (function giro(l){ l.forEach(s=>{ const x=per[s.id]; if(x){ const v=liv[x[1]]||[], L=quota[s.id]!==undefined ? quota[s.id] : (v.length>1 ? v.reduce((a,b)=>a+b,0)/v.length : undefined);
-    if(L!==undefined){ let rest=Math.floor(L); s.blocks.forEach(b=>{ if(b.kind==='notes') return; const n=btTesto(b.text).length; if(n>rest){ nuovo[b.id]=oltreDa(b.text,rest); rest=0; } else rest-=n; }); } }
+    if(L!==undefined){ let rest=Math.floor(L); s.blocks.forEach(b=>{ if(b.kind==='notes') return; const c=btCorpo(b.text), n=btTesto(c).length; if(n>rest){ nuovo[b.id]=oltreDa(c,rest); rest=0; } else rest-=n; }); } }
     giro(s.sections); }); })(P.sections);
   const vecchio=OLTRE; OLTRE=nuovo; new Set([...Object.keys(vecchio),...Object.keys(nuovo)]).forEach(id=>{ if(vecchio[id]!==nuovo[id]) renderMirror(id); }); }
 function apSync(){ const t=$('#aptx'), h=$('#aph'); if(t && document.activeElement!==t && t.value!==(P.appunti||'')) t.value=P.appunti||''; if(h) h.classList.toggle('pieno',!!(P.appunti||'').trim()); }
@@ -2002,7 +2003,7 @@ function apSync(){ const t=$('#aptx'), h=$('#aph'); if(t && document.activeEleme
 })();
 function btConta(){ apSync();
   const per={}, liv={};
-  (function giro(l,d){ let tot=0; l.forEach(s=>{ let n=0; s.blocks.forEach(b=>{ if(b.kind!=='notes') n+=btTesto(b.text).length; }); n+=giro(s.sections,d+1); per[s.id]=[n,d]; if(n>0) (liv[d]=liv[d]||[]).push(n); tot+=n; }); return tot; })(P.sections,0);
+  (function giro(l,d){ let tot=0; l.forEach(s=>{ let n=0; s.blocks.forEach(b=>{ if(b.kind!=='notes') n+=btTesto(btCorpo(b.text)).length; }); n+=giro(s.sections,d+1); per[s.id]=[n,d]; if(n>0) (liv[d]=liv[d]||[]).push(n); tot+=n; }); return tot; })(P.sections,0);
   const f=n=>n<50?'0':n<950?(n/1000).toFixed(1).replace('.',',')+'k':Math.round(n/1000)+'k';   // RAV: «basta 8k/24k»
   { const T=$('#bttot'); if(T){ const n=(P.sections||[]).reduce((a,s)=>a+((per[s.id]||[0])[0]),0); const O=+P.obiettivo||0; if(O){ T.innerHTML=f(n)+' / '+f(O)+LUCCHETTO; T.title='Characters written / target (click to change or remove the target)'; } else { T.textContent=f(n); T.title='Characters in the whole text: '+n.toLocaleString('en-US')+' (click to set a target)'; } } }
   const quota={}; if(+P.obiettivo){ (function giu(l,q){ if(!l.length) return; const x=q/l.length; l.forEach(s=>{ quota[s.id]=x; giu(s.sections,x); }); })(P.sections,+P.obiettivo); }
