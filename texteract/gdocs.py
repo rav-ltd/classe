@@ -318,7 +318,11 @@ def voci_da_progetto(project):
     def giro(ss, lv):
         for s in ss:
             testo = '\n'.join(b.get('text', '') for b in s.get('blocks', []) if b.get('text', '').strip())
-            out.append({'level': min(lv, 3), 'title': ' '.join(str(s.get('title', '')).split()), 'text': testo.strip('\n')})
+            titolo = ' '.join(str(s.get('title', '')).split())
+            # una sezione senza titolo (appena creata con Invio) non va nel Doc finché non ha un titolo: Docs non tiene le voci
+            # vuote, e il giro dopo la credeva tolta nel Doc (22/12, sottosezioni di RAV sotto 2.2 cancellate e alzate di livello)
+            if titolo:
+                out.append({'level': min(lv, 3), 'title': titolo, 'text': testo.strip('\n')})
             giro(s.get('sections', []), lv + 1)
     giro(project.get('sections', []), 0)
     return out
@@ -568,6 +572,23 @@ def piano_corpo(remoto, diff):
     return richieste, nuove
 
 
+def livelli_voluti(base, locale, remoto):
+    """Il livello che ogni voce di `remoto` (il Doc dopo le scritture) deve avere: quello di Texteract per le voci nuove in
+    Texteract o a cui Texteract ha cambiato livello rispetto alla base, quello del Doc per tutte le altre."""
+    m = allinea(base, locale)
+    lv_base = {j: base[i]['level'] for j, i in enumerate(m) if i is not None}
+    sm = difflib.SequenceMatcher(None, [v['title'] for v in remoto], [v['title'] for v in locale], autojunk=False)
+    out = [v['level'] for v in remoto]
+    for op, i1, i2, j1, j2 in sm.get_opcodes():
+        if op != 'equal':
+            continue
+        for k in range(i2 - i1):
+            j = j1 + k
+            if j not in lv_base or locale[j]['level'] != lv_base[j]:
+                out[i1 + k] = locale[j]['level']
+    return out
+
+
 def richieste_livelli(remoto, livelli):
     """Rifà l'elenco del corpo con i livelli voluti (uno per voce di `remoto`), solo se cambiano.
 
@@ -702,6 +723,11 @@ def sincronizza(api, doc_id, base, locale, scelte=None, titoli=('', ''), abstrac
     if base is None:
         return {'voci': remoto, 'conflitti': [], 'scritto': 0, 'titolo': t_rem, 'inizi': inizi(doc), 'abstract': a_rem}
     diff = confronta(base, locale, remoto)
+    # il Doc è cambiato davvero dall'ultimo giro? (voci tolte, aggiunte o diverse rispetto alla base). Se no, Texteract non
+    # riscrive il testo aperto con ciò che rilegge: una rilettura imperfetta non deve mai sovrascrivere il lavoro di RAV.
+    per_chiave, chiavi = {v['key']: v for v in remoto}, {b['key'] for b in base}
+    doc_cambiato = any(b['key'] not in per_chiave or not _uguale(per_chiave[b['key']], b) for b in base) or \
+        any(v['key'] not in chiavi for v in remoto)
     aperti, risolti = [], []
     for c in diff['conflitti']:
         s = scelte.get(c['key'])
@@ -740,11 +766,12 @@ def sincronizza(api, doc_id, base, locale, scelte=None, titoli=('', ''), abstrac
     if corpo or note:
         doc = api.get(doc_id)
         remoto = leggi(doc)
-    # livelli: dopo le scritture, la voce i del Doc deve avere il livello della voce i di Texteract
-    if [ (v['level'], v['title']) for v in remoto] != [(v['level'], v['title']) for v in locale] and \
-            [v['title'] for v in remoto] == [v['title'] for v in locale] and not any(
-            True for c in diff['conflitti'] if scelte.get(c['key']) == 'doc'):
-        rq = richieste_livelli(remoto, [v['level'] for v in locale])
+    # livelli: dopo le scritture ogni voce del Doc prende il livello di Texteract se in Texteract è nuova o vi ha cambiato livello;
+    # le altre tengono quello del Doc. Le voci si accoppiano per titolo (prima si chiedeva che tutti i titoli fossero uguali: con
+    # una sezione cambiata nel Doc o una voce vuota il controllo saltava e le sezioni nuove restavano al livello di quella sopra)
+    if not any(True for c in diff['conflitti'] if scelte.get(c['key']) == 'doc'):
+        livelli = livelli_voluti(base, locale, remoto)
+        rq = richieste_livelli(remoto, livelli) if remoto else []
         if rq:
             api.batch(doc_id, rq)
             scritto += len(rq)
@@ -755,7 +782,7 @@ def sincronizza(api, doc_id, base, locale, scelte=None, titoli=('', ''), abstrac
         za = zona_abstract(doc)
         abstract = za['text'] if za else ''
     ris = {'voci': remoto, 'conflitti': [], 'scritto': scritto, 'risolti': risolti, 'titolo': titolo, 'inizi': inizi(doc),
-           'abstract': abstract}
+           'abstract': abstract, 'doc_cambiato': doc_cambiato or any(c['scelta'] == 'doc' for c in risolti)}
     if appunti is not None:          # (base, testo dello Scratchpad): la scheda è un'altra, gli indici non si toccano
         ga = giro_appunti(api, doc_id, doc, appunti[0], appunti[1])
         ris['appunti'], ris['appunti_scartati'] = ga['appunti'], ga['scartati']

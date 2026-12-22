@@ -161,11 +161,19 @@ def giro(token, st_json, proj_json, scelte_json):
         scartate = (scartate or []) + [{'appunti scartati': res['appunti_scartati']}]
     voci = res['voci']
     p_res = res.get('appunti', p_loc)
+    # come sul Mac: le sezioni si riscrivono dal Doc solo se il Doc è cambiato davvero (RAV, 22/12)
+    dal_doc = res.get('doc_cambiato', True) and \
+        [(v['level'], v['title'], v['text']) for v in voci] != [(v['level'], v['title'], v['text']) for v in locale]
     uguali = res['titolo'] == t_loc and res.get('abstract', '') == a_loc and p_res == p_loc and res.get('inizi', [1, 1, 1, 1]) == (proj_loc.get('inizi') or [1, 1, 1, 1]) and \
-        [(v['level'], v['title'], v['text']) for v in voci] == [(v['level'], v['title'], v['text']) for v in locale]
+        not dal_doc
     project = None
     if not uguali:
-        project = gdocs.progetto_da_voci(voci); project['titolo'] = res['titolo']; project['inizi'] = res.get('inizi', [1, 1, 1, 1])
+        if dal_doc:
+            scartate = (scartate or []) + [{"prima dell'aggiornamento dal Doc": proj_loc}]
+            project = gdocs.progetto_da_voci(voci)
+        else:
+            project = {k: v for k, v in proj_loc.items()}
+        project['titolo'] = res['titolo']; project['inizi'] = res.get('inizi', [1, 1, 1, 1])
         project['abstract'] = res.get('abstract', '')
         gdocs.porta_colori(proj_loc, project)
         for k in ('lingua', 'obiettivo', 'appunti'):          # il Doc non le conosce: restano quelle del testo
