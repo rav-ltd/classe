@@ -27,7 +27,7 @@
         if (r.error || !r.access_token) { a && a.ko(new Error(r.error_description || r.error || 'access refused')); return; }
         if (!google.accounts.oauth2.hasGrantedAllScopes(r, C.scope)) { a && a.ko(new Error('Drive access was not granted.')); return; }
         token = r.access_token; scade = Date.now() + (r.expires_in || 3599) * 1000;
-        sessionStorage.setItem(LS('tok'), JSON.stringify({ token, scade }));
+        localStorage.setItem(LS('tok'), JSON.stringify({ token, scade }));
         localStorage.setItem(LS('connesso'), '1');
         ricordaAccount();
         a && a.ok(token);
@@ -51,14 +51,23 @@
     fetch('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)', { headers: { Authorization: 'Bearer ' + token } })
       .then(r => r.ok ? r.json() : null).then(j => { const em = j && j.user && j.user.emailAddress; if (em) localStorage.setItem(LS('account'), em); }).catch(() => { });
   }
-  try { const t = JSON.parse(sessionStorage.getItem(LS('tok')) || 'null'); if (t && t.scade > Date.now() + 120000) { token = t.token; scade = t.scade; } } catch (e) { }
+  // il token resta in questo browser fino alla scadenza (un'ora): riaprendo l'app entro l'ora niente finestra di Google
+  // (chat Android, 22/12: in sessionStorage si perdeva ogni volta che Android chiude l'app)
+  try { sessionStorage.removeItem(LS('tok')); const t = JSON.parse(localStorage.getItem(LS('tok')) || 'null'); if (t && t.scade > Date.now() + 120000) { token = t.token; scade = t.scade; } else localStorage.removeItem(LS('tok')); } catch (e) { }
 
   async function tok() {
     if (token && Date.now() < scade - 60000) return token;
-    if (!inLinea() || senzaRete) throw new Error('offline');
+    if (!inLinea()) throw new Error('offline');
+    if (senzaRete) {                 // nessun token ancora: solo un'azione dell'utente (aprire un Doc, Save as Google Doc…) chiede Google
+      if (!gestoVivo() || !tokenClient) throw new Error('offline');
+      await chiediToken(''); senzaRete = false; errore = null; setTimeout(manda, 300); return token;
+    }
     await pronto;                    // se scaduto: velo «Continue» e un clic dell'utente
     if (token && Date.now() < scade - 60000) return token;
-    if (localStorage.getItem(LS('account'))) { try { await aspettaGesto(); if (token) return token; } catch (e) { } }
+    if (localStorage.getItem(LS('account'))) {
+      if (gestoVivo() && tokenClient) { try { await chiediToken(''); return token; } catch (e) { } }
+      else { try { await aspettaGesto(); if (token) return token; } catch (e) { } }
+    }
     await chiediDiNuovo();
     return token;
   }
@@ -66,18 +75,32 @@
   // si chiede soltanto dentro un gesto dell'utente: con un account già noto niente velo, la richiesta parte al primo
   // tocco nell'app (login_hint, nessun prompt: il consenso c'è già, la finestra di Google si apre e si chiude da sola).
   // Se la richiesta fallisce (finestra chiusa, consenso revocato) torna il velo «Continue with Google».
+  // RAV, 22/12 (a caselle, chat Android): la finestra di Google solo quando serve. Il tocco che la apre è il primo tocco
+  // fuori dai campi di testo dopo che una modifica aspetta di partire (Done della nota, fine di un trascinamento, la
+  // nuvoletta); un tocco che guarda soltanto (scorrere, triangolo, pressione lunga senza modifiche) non la apre mai.
+  // Il controllo si fa poco dopo il tocco, perché il salvataggio che quel tocco provoca arriva subito dopo: l'attivazione
+  // dell'utente in Chrome vale ancora qualche secondo, e la finestra si può aprire.
+  const gestoVivo = () => !!(navigator.userActivation && navigator.userActivation.isActive);
   let attesaGesto = null;
   function aspettaGesto() {
     if (attesaGesto) return attesaGesto;
     attesaGesto = new Promise((ok, ko) => {
-      const via = () => { document.removeEventListener('click', su, true); document.removeEventListener('pointerup', su, true); document.removeEventListener('keydown', su, true); };
-      const su = () => {
-        if (!inLinea() || !tokenClient) return;           // senza rete si aspetta il prossimo tocco
-        via();
+      let fatto = false;
+      const via = () => { document.removeEventListener('click', su, true); document.removeEventListener('pointerup', su, true); };
+      const utile = () => sporchi().length && !(document.body && document.body.classList.contains('telnota-on'));
+      const chiedi = () => {
+        if (fatto || !inLinea() || !tokenClient || !utile() || !gestoVivo()) return false;
+        fatto = true; via();
         chiediToken('').then(() => { attesaGesto = null; senzaRete = false; errore = null; ok(); setTimeout(manda, 300); },
                              e => { attesaGesto = null; ko(e); });
+        return true;
       };
-      document.addEventListener('click', su, true); document.addEventListener('pointerup', su, true); document.addEventListener('keydown', su, true);
+      const su = e => {
+        const t = e.target;
+        if (t && t.closest && t.closest('textarea, input, [contenteditable="true"], #texweb-velo')) return;   // si sta scrivendo
+        [60, 400, 1000].forEach(ms => setTimeout(chiedi, ms));
+      };
+      document.addEventListener('click', su, true); document.addEventListener('pointerup', su, true);
     });
     return attesaGesto;
   }
@@ -133,7 +156,7 @@
     let r;
     try { r = await fetch(url, { method: metodo, headers: h, body: corpo }); }
     catch (e) { throw new Error('offline'); }
-    if (r.status === 401) { token = null; sessionStorage.removeItem(LS('tok')); return g(metodo, url, corpo, opz); }
+    if (r.status === 401) { token = null; localStorage.removeItem(LS('tok')); return g(metodo, url, corpo, opz); }
     if (!r.ok) { let m = ''; try { m = (await r.json()).error.message; } catch (e) { } throw new Error('Drive ' + r.status + (m ? ': ' + m : '')); }
     if (opz.testo) return r.text();
     return r.status === 204 ? {} : r.json();
@@ -230,7 +253,12 @@
     clearTimeout(tManda); tManda = null;
     if (mandando || modo !== 'google') return;
     if (!sporchi().length) { errore = null; return; }
-    if (!inLinea() || senzaRete) { errore = 'offline'; return; }
+    if (!inLinea()) { errore = 'offline'; return; }
+    if (senzaRete || !(token && Date.now() < scade - 60000) && localStorage.getItem(LS('account'))) {
+      senzaRete = true; errore = 'offline';           // nuvoletta in attesa; il token al primo tocco utile
+      aspettaGesto().catch(() => { chiediDiNuovo().then(() => { senzaRete = false; errore = null; manda(); }); });
+      return;
+    }
     mandando = true;
     try {
       for (let giro = 0; giro < 5; giro++) {
@@ -266,7 +294,7 @@
   }
   addEventListener('online', () => {
     if (modo !== 'google') return;
-    senzaRete = false;
+    if (token && Date.now() < scade - 60000) senzaRete = false;
     if (!tokenClient) gisPronto = caricaGis();
     gisPronto.then(() => manda(), () => { });
   });
@@ -463,7 +491,7 @@
       await manda();
       const c = await datiAttuali(name); await codaScritture;
       if (c.dati.gdocs) throw new Error('This text is already linked to a Google Doc.');
-      if (!inLinea() || senzaRete) throw new Error('offline');
+      if (!inLinea()) throw new Error('offline');
       const titolo = String((c.dati.project && c.dati.project.titolo) || c.dati.title || name).trim() || name;
       const r = JSON.parse(await py('salvaComeDoc', await tok(), JSON.stringify(c.dati.project || {}), titolo, await cart()));
       const att = cache[name];
@@ -483,7 +511,7 @@
     },
     async esci() {
       try { if (token) google.accounts.oauth2.revoke(token, () => { }); } catch (e) { }
-      token = null; sessionStorage.removeItem(LS('tok')); localStorage.removeItem(LS('connesso')); localStorage.removeItem(LS('modo')); localStorage.removeItem(LS('account')); location.reload();
+      token = null; localStorage.removeItem(LS('tok')); localStorage.removeItem(LS('connesso')); localStorage.removeItem(LS('modo')); localStorage.removeItem(LS('account')); location.reload();
     }
   };
 
@@ -595,8 +623,7 @@
   if (modo === 'locale') sbloccaPronto();
   const partiSenzaRete = () => { senzaRete = true; errore = 'offline'; sbloccaPronto(); };
   // account già noto e testi già nel dispositivo: si parte senza velo dalla copia locale, il token arriva al primo tocco
-  const partiSenzaToken = () => { senzaRete = true; errore = 'offline'; sbloccaPronto();
-    aspettaGesto().catch(() => { chiediDiNuovo().then(() => { senzaRete = false; errore = null; manda(); }); }); };
+  const partiSenzaToken = () => { senzaRete = true; errore = null; sbloccaPronto(); setTimeout(manda, 500); };
   gisPronto.then(() => {
     if (modo === 'locale') return;
     if (token) sbloccaPronto();
