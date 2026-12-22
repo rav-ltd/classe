@@ -570,6 +570,23 @@ class Docs:
             except Exception:
                 pass
 
+    def importa(self, docx_bytes, nome, cartella=None):
+        """Un .docx diventa un Google Doc (nella cartella con quell'ID, se c'è). Restituisce l'ID del Doc."""
+        conf = 'texteract-%s' % int(time.time())
+        m = {'name': (nome or 'Texteract')[:200], 'mimeType': 'application/vnd.google-apps.document'}
+        if cartella:
+            m['parents'] = [cartella]
+        corpo = (b'--' + conf.encode() + b'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' + json.dumps(m).encode() +
+                 b'\r\n--' + conf.encode() + b'\r\nContent-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document\r\n\r\n' +
+                 docx_bytes + b'\r\n--' + conf.encode() + b'--')
+        rq = urllib.request.Request('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id', data=corpo, method='POST',
+                                    headers={'Authorization': 'Bearer ' + self._token(), 'Content-Type': 'multipart/related; boundary=' + conf})
+        try:
+            with urllib.request.urlopen(rq, timeout=120) as r:
+                return json.load(r)['id']
+        except urllib.error.HTTPError as e:
+            raise RuntimeError('Drive %d: %s' % (e.code, e.read().decode('utf-8', 'replace')[:300]))
+
     def get(self, doc_id):
         return self._chiama('GET', 'https://docs.googleapis.com/v1/documents/%s?includeTabsContent=true' % doc_id)
 
