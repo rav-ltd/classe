@@ -226,6 +226,84 @@ def richieste_abstract(za, testo):
     return rq
 
 
+# ------------------------------------------------------------------ scheda «Appunti» (Scratchpad)
+# RAV, 22/12: «Gli appunti dello scratchpad dove li salvi? Ti direi una scheda "Appunti" nel google doc»; scelta a caselle:
+# «Sì, nei due sensi». Testo semplice (le righe «– » restano testo); la scheda si crea quando Texteract ha appunti da scrivere.
+
+def norma_appunti(s):
+    return '\n'.join(r.rstrip() for r in str(s or '').replace('\r', '').split('\n')).strip('\n')
+
+
+def _schede(tabs):
+    for t in tabs or []:
+        yield t
+        yield from _schede(t.get('childTabs'))
+
+
+def scheda_appunti(doc):
+    """La scheda intitolata «Appunti» (a qualsiasi livello): {'tabId', 'text', 'end'}; None se non c'è."""
+    if 'content' in doc and 'tabs' not in doc:
+        doc = doc['content']
+    for t in _schede(doc.get('tabs')):
+        pr = t.get('tabProperties') or {}
+        if (pr.get('title') or '').strip().lower() == 'appunti' and 'documentTab' in t:
+            corpo = t['documentTab']['body']['content']
+            righe = []
+            for e in corpo:
+                p = e.get('paragraph')
+                if not p:
+                    continue
+                riga = ''.join(r['textRun']['content'] for r in p['elements'] if 'textRun' in r).replace('\n', '')
+                if p.get('bullet') and riga.strip():
+                    riga = '    ' * p['bullet'].get('nestingLevel', 0) + '– ' + riga
+                righe.append(riga)
+            return {'tabId': pr['tabId'], 'text': norma_appunti('\n'.join(righe)), 'end': corpo[-1]['endIndex'] if corpo else 2}
+    return None
+
+
+def richieste_appunti(sa, testo):
+    """Riscrive tutta la scheda: toglie il testo, mette il nuovo in stile normale, senza elenchi."""
+    rq = []
+    if sa['end'] - 1 > 1:
+        rq.append({'deleteContentRange': {'range': {'tabId': sa['tabId'], 'startIndex': 1, 'endIndex': sa['end'] - 1}}})
+    if testo:
+        rq.append({'insertText': {'location': {'tabId': sa['tabId'], 'index': 1}, 'text': testo}})
+        rng = {'tabId': sa['tabId'], 'startIndex': 1, 'endIndex': 1 + u16(testo)}
+        rq.append({'deleteParagraphBullets': {'range': rng}})
+        rq.append({'updateTextStyle': {'range': rng, 'textStyle': {}, 'fields': 'bold,italic,backgroundColor'}})
+    return rq
+
+
+def giro_appunti(api, doc_id, doc, base, locale):
+    """Confronto a tre fra la base (ultimo giro), lo Scratchpad e la scheda «Appunti».
+
+    Cambiato solo in Texteract → scritto nella scheda (creata se manca); cambiato solo nel Doc → torna nello Scratchpad;
+    cambiato da tutte e due le parti → vince il Doc, come per titolo e Abstract, e la versione di Texteract va nelle copie.
+    Al primo giro (base None) con la scheda già piena e uno Scratchpad pieno e diverso: conflitto.
+    Restituisce {'appunti': testo dopo il giro, 'scartati': testo scartato o None, 'scritto': n richieste}."""
+    sa = scheda_appunti(doc)
+    rem, loc = (sa['text'] if sa else ''), norma_appunti(locale)
+    if base is None:
+        base = '' if (not rem.strip() or not loc.strip()) else None
+    if loc == rem:
+        return {'appunti': rem, 'scartati': None, 'scritto': 0}
+    if base is not None and rem == base:
+        n = 0
+        if sa is None:
+            risp = api.batch(doc_id, [{'addDocumentTab': {'tabProperties': {'title': 'Appunti'}}}])
+            tid = risp['replies'][0]['addDocumentTab']['tabProperties']['tabId']
+            sa = {'tabId': tid, 'text': '', 'end': 2}
+            n += 1
+        rq = richieste_appunti(sa, loc)
+        if rq:
+            api.batch(doc_id, rq)
+            n += len(rq)
+        return {'appunti': loc, 'scartati': None, 'scritto': n}
+    if base is not None and loc == base:
+        return {'appunti': rem, 'scartati': None, 'scritto': 0}
+    return {'appunti': rem, 'scartati': loc, 'scritto': 0}
+
+
 def revisione_doc(doc):
     if 'content' in doc and 'tabs' not in doc:
         doc = doc['content']
@@ -603,7 +681,7 @@ class Docs:
 
 # ------------------------------------------------------------------ un giro di sincronizzazione
 
-def sincronizza(api, doc_id, base, locale, scelte=None, titoli=('', ''), abstracts=(None, '')):
+def sincronizza(api, doc_id, base, locale, scelte=None, titoli=('', ''), abstracts=(None, ''), appunti=None):
     """Un giro: legge il Doc, confronta, scrive nel Doc ciò che è cambiato in Texteract, rilegge.
 
     base: voci (con key) dell'ultimo giro, o None al primo collegamento (il Doc vince).
@@ -676,5 +754,10 @@ def sincronizza(api, doc_id, base, locale, scelte=None, titoli=('', ''), abstrac
         titolo = rt['text'] if rt else ''
         za = zona_abstract(doc)
         abstract = za['text'] if za else ''
-    return {'voci': remoto, 'conflitti': [], 'scritto': scritto, 'risolti': risolti, 'titolo': titolo, 'inizi': inizi(doc),
-            'abstract': abstract}
+    ris = {'voci': remoto, 'conflitti': [], 'scritto': scritto, 'risolti': risolti, 'titolo': titolo, 'inizi': inizi(doc),
+           'abstract': abstract}
+    if appunti is not None:          # (base, testo dello Scratchpad): la scheda è un'altra, gli indici non si toccano
+        ga = giro_appunti(api, doc_id, doc, appunti[0], appunti[1])
+        ris['appunti'], ris['appunti_scartati'] = ga['appunti'], ga['scartati']
+        ris['scritto'] += ga['scritto']
+    return ris
