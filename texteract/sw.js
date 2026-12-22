@@ -1,11 +1,11 @@
 // Texteract installata (Android, Chrome WebAPK): service worker per aprire l'app anche senza rete.
-// Sta in /texteract/sw.js, ambito /texteract/. La versione 9023a275e1 la scrive costruisci.py (stessa V dei ?v= della pagina).
-const V = '9023a275e1';
+// Sta in /texteract/sw.js, ambito /texteract/. La versione 0e99f67002 la scrive costruisci.py (stessa V dei ?v= della pagina).
+const V = '0e99f67002';
 const GUSCIO = 'tex-guscio-' + V;          // pagina e file dell'app: si rinnovano a ogni versione
 const PYODIDE = 'tex-pyodide-0.27.2';       // Pyodide da jsDelivr: fisso, cambia solo con la sua versione
 const FILE = ['./', 'index.html', 'config.js', 'texweb.js', 'worker.js', 'gdocs.py', 'docx.py', 'matrice.py', 'ponte.py',
   'correttore-fr.json', 'correttore-it.json', 'correttore-en.json',
-  'manifest.webmanifest', 'icona-192.png', 'icona-512.png', 'icona-maskable-512.png'];
+  'manifest.webmanifest', 'icona-192-v3.png', 'icona-512-v3.png', 'icona-maskable-512-v3.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(GUSCIO).then(c => c.addAll(FILE.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));
