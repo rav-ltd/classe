@@ -840,7 +840,8 @@ def sincronizza(api, doc_id, base, locale, scelte=None, titoli=('', ''), abstrac
     # i livelli del Doc sono quelli voluti? Se no il giro dopo non si ferma al giro rapido e riprova (Docs può rifare l'elenco
     # da sé anche dopo la rilettura). Le voci rimandate hanno i livelli di Texteract.
     voluti = livelli_voluti(base, locale, remoto)
-    livelli_ok = [v['level'] for v in remoto] == voluti
+    # con l'elenco che non parte da 1 i livelli non si rifanno (avviso nella pagina): non c'è niente da riprovare
+    livelli_ok = [v['level'] for v in remoto] == voluti or bool(livelli_diversi)
     voci_t = [dict(v, level=l) for v, l in zip(remoto, voluti)]
     if corpo or note:
         rt = intestazione(doc)
