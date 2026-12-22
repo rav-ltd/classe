@@ -383,7 +383,7 @@ textarea.stitle{resize:none;overflow:hidden;line-height:1.3;padding:0;flex:1 1 2
 </head>
 <body>
 <div id="texsplash"></div>
-<script src="config.js?v=3edef32c80"></script><script>window.TEX_WEB_V="3edef32c80";</script><script src="texweb.js?v=3edef32c80"></script>
+<script src="config.js?v=9da29016f3"></script><script>window.TEX_WEB_V="9da29016f3";</script><script src="texweb.js?v=9da29016f3"></script>
 <script>
 function texLogoHTML(){ return '<div class="texlogo"><canvas width="240" height="240"></canvas><div class="texname">texteract</div></div>'; }
 function texLogo(cv){
@@ -1680,7 +1680,7 @@ function goToSec(id){ const x=document.querySelector(`#branch .sec[data-id="${id
 const subH = s => 1 + Math.max(0, ...s.sections.map(subH));
 function nuovaDopo(list,i){ pushUndo(); const s=mkSec(''); list.splice(i,0,s); sel=s.id; reindex(); renderAll(); changed(); goToSec(s.id); focusEl(`.stitle[data-id="${s.id}"]`); }
 function addHere(id){ const e=secMap.get(id); if(!e) return; nuovaDopo(e.parent?e.parent.sections:P.sections, e.index+1); }
-window.TEXTEL={dispon(id){ const e=secMap.get(id); if(!e) return {out:false,inn:false}; return {out:!!e.parent, inn:e.index>0 && e.depth+subH(e.sec)<=MAXD}; },piu(id){ const e=secMap.get(id); if(!e) return null; const n=(e.parent?e.parent.sections:P.sections).length, prima=new Set(secMap.keys()); if(n<=3 || e.depth>=MAXD) addHere(id); else addChildSection(id); const nuovo=[...secMap.keys()].find(k=>!prima.has(k)); if(nuovo){ sel=nuovo; renderTree(); } return nuovo||null; },testo(id){ if(id==='abs'){ if(!P.abs) reindex(); return {title:'Abstract', text:P.abs.blocks[0].text}; } const e=secMap.get(id); if(!e) return null; return {title:e.sec.title||'', text:e.sec.blocks.filter(b=>b.kind!=='notes').map(b=>b.text).filter(t=>t.trim()).join('\n\n')}; },scrivi(id,v){ const c=TEXTEL.testo(id); if(!c || c.text===v) return false; pushUndo(); if(id==='abs'){ const b=P.abs.blocks[0]; b.text=v; b.ai=[]; } else { const s=secMap.get(id).sec, tb=s.blocks.filter(b=>b.kind!=='notes');  if(!tb.length){ s.blocks.unshift(mkBlk('',v)); } else { tb[0].text=v; tb[0].ai=[]; if(tb.length>1){ tb[0].notes=[]; s.blocks=s.blocks.filter(b=>b===tb[0]||b.kind==='notes'); } } } reindex(); renderAll(); changed(); return true; } };
+window.TEXTEL={dispon(id){ const e=secMap.get(id); if(!e) return {out:false,inn:false}; return {out:!!e.parent, inn:e.index>0 && e.depth+subH(e.sec)<=MAXD}; },piu(id){ const e=secMap.get(id); if(!e) return null; const n=(e.parent?e.parent.sections:P.sections).length, prima=new Set(secMap.keys()); if(n<=3 || e.depth>=MAXD) addHere(id); else addChildSection(id); const nuovo=[...secMap.keys()].find(k=>!prima.has(k)); if(nuovo){ sel=nuovo; renderTree(); } return nuovo||null; },testo(id){ if(id==='abs'){ if(!P.abs) reindex(); return {title:'Abstract', text:P.abs.blocks[0].text}; } const e=secMap.get(id); if(!e) return null; return {title:e.sec.title||'', text:e.sec.blocks.filter(b=>b.kind!=='notes').map(b=>b.text).filter(t=>t.trim()).join('\n\n')}; },scrivi(id,v){ const c=TEXTEL.testo(id); if(!c || c.text===v) return false; pushUndo(); if(id==='abs'){ const b=P.abs.blocks[0]; b.text=v; b.ai=[]; } else { const s=secMap.get(id).sec, tb=s.blocks.filter(b=>b.kind!=='notes');  if(!tb.length){ s.blocks.unshift(mkBlk('',v)); } else { tb[0].text=v; tb[0].ai=[]; if(tb.length>1){ tb[0].notes=[]; s.blocks=s.blocks.filter(b=>b===tb[0]||b.kind==='notes'); } } } reindex(); renderAll(); changed(); return true; },assicura(id){ const s=id==='abs'?P.abs:(secMap.get(id)||{}).sec; if(!s || s.blocks.some(b=>b.kind!=='notes')) return; s.blocks.unshift(mkBlk('','')); reindex(); renderBranch(); },salva(){ flushSave(); } };
 $('#tree').addEventListener('click',e=>{ if(e.target.closest('.addfirst')) nuovaDopo(P.sections, P.sections.length); });
 function moveIn(id){
   const e=secMap.get(id); if(!e) return; const list=e.parent?e.parent.sections:P.sections;
@@ -2110,7 +2110,15 @@ body:not(.tel) .telnota,body.tel .trow:not(.telmenu) .telnota{display:none!impor
 #telbox .tb-top{display:flex;align-items:center;gap:8px;padding:6px 8px;border-bottom:1px solid #222;flex:none}
 #telbox .tb-done{font-size:17px;color:#d9a441;background:none;border:0;padding:10px 12px;min-height:44px}
 #telbox .tb-tit{flex:1;color:var(--accent,#d9a441);font-size:17px;line-height:1.25;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
-#telbox textarea{flex:1;width:100%;box-sizing:border-box;background:#000;color:#e8e8e2;border:0;outline:0;resize:none;padding:14px 16px 40px;font:17px/1.55 "Open Sans",system-ui,sans-serif}
+#telbox{height:auto!important;bottom:auto}
+#telbox .tb-fmt{display:flex;gap:6px;padding:4px 8px 6px;border-bottom:1px solid #222}
+#telbox .tb-fmt button{min-width:44px;height:44px;font-size:20px;color:#cfcfc8;background:#16150f;border:1px solid #2a2820;border-radius:6px}
+#telbox .tb-fmt .tb-sp{flex:1}
+body.tel.telnota-on #right{position:fixed!important;left:0!important;right:0!important;top:var(--tnt,100px)!important;bottom:auto!important;height:var(--tnh,80vh)!important;width:100%!important;visibility:visible!important;z-index:59999;background:#000;overflow-y:auto!important;display:block!important}
+body.tel.telnota-on #branch{max-width:none!important;margin:0!important;padding:10px 14px 50vh!important}
+body.tel.telnota-on #branch .sec:not(.tn-on):not(.tn-anc),body.tel.telnota-on #branch .tn-anc>.sh,body.tel.telnota-on #branch .tn-anc>.blocks,body.tel.telnota-on #branch .tn-on>.sh,body.tel.telnota-on #branch .tn-on>.sec,body.tel.telnota-on #branch .bh{display:none!important}
+body.tel.telnota-on #branch .sec{margin:0!important;padding:0!important;border:0!important}
+body.tel.telnota-on #left,body.tel.telnota-on #top{visibility:hidden}
 body.tel .trow.telmenu .mv,body.tel .trow.telmenu .x{z-index:2}
 /* le posizioni da destra le mette segna(): × a 4 px, poi 24 px, poi ogni pulsante visibile 44 px + 8 (niente buchi) */
 body.tel .trow .tw{font-size:26px!important}
@@ -2207,24 +2215,49 @@ body.tel.dragging #ghost{font-size:17px}
   // torna al menu … Non dimenticare la riga abstract sopra»). Titolo, testo, «Done»; più blocchi diventano un testo solo
   // (righe vuote fra l'uno e l'altro, come nel Doc). Chiudere (Done o il gesto indietro di Android) salva con il percorso
   // normale (copia locale, coda, Drive, ponte col Doc) e torna alla struttura sulla stessa riga.
+  // (RAV, 22/12, poi: «per la nota a schermo metti un menu che permette di mettere italico ed elenchi. prevedi uno spazio
+  // tra ogni paragrafo quando va a capo»): la finestra è la colonna di destra del computer, tenuta impaginata fuori
+  // dallo schermo, portata davanti con la sola sezione scelta. Così corsivo e grassetto si vedono senza segni, gli
+  // elenchi hanno il pallino, i paragrafi lo spazio, e restano correttore, annulla e salvataggio normale.
   let notaId=null;
   const box=document.createElement('div'); box.id='telbox'; box.hidden=true;
-  box.innerHTML='<div class="tb-top"><button class="tb-done">‹ Done</button><div class="tb-tit"></div></div><textarea id="telnota" spellcheck="true" autocapitalize="sentences"></textarea>';
+  box.innerHTML='<div class="tb-top"><button class="tb-done">‹ Done</button><div class="tb-tit"></div></div>'
+    +'<div class="tb-fmt"><button data-b="itbtn" title="Italic"><i>I</i></button><button data-b="bdbtn" title="Bold"><b>B</b></button>'
+    +'<button data-b="hlbtn" title="Yellow"><span class="hlsw">A</span></button><button data-b="lsbtn" title="List">•&#8202;≡</button>'
+    +'<span class="tb-sp"></span><button data-b="undobtn" title="Undo">↶</button><button data-b="redobtn" title="Redo">↷</button></div>';
   document.body.appendChild(box);
-  const ta=box.querySelector('textarea');
-  const adatta=()=>{ const vv=window.visualViewport; if(!vv || box.hidden) return; box.style.top=vv.offsetTop+'px'; box.style.height=vv.height+'px'; };
+  box.querySelectorAll('.tb-fmt button').forEach(b=>{
+    const no=e=>e.preventDefault();                  // il testo resta selezionato e la tastiera resta aperta
+    b.addEventListener('pointerdown',no); b.addEventListener('mousedown',no); b.addEventListener('touchstart',no,{passive:false});
+    b.addEventListener('touchend',e=>{ e.preventDefault(); b.click(); },{passive:false});
+    b.addEventListener('click',e=>{ e.preventDefault(); const o=document.getElementById(b.dataset.b); if(o && !o.disabled) o.click(); });
+  });
+  const right=document.getElementById('right'), branch=document.getElementById('branch');
+  const segnaNota=()=>{ if(notaId===null || !branch) return;
+    const t=branch.querySelector('.sec[data-id="'+notaId+'"]'); if(!t || t.classList.contains('tn-on')) return;
+    branch.querySelectorAll('.sec').forEach(x=>x.classList.remove('tn-on','tn-anc'));
+    t.classList.add('tn-on');
+    for(let a=t.parentElement.closest('.sec'); a; a=a.parentElement.closest('.sec')) a.classList.add('tn-anc'); };
+  if(branch) new MutationObserver(()=>{ if(notaId!==null) segnaNota(); }).observe(branch,{childList:true});
+  const adatta=()=>{ if(box.hidden) return; const vv=window.visualViewport, top=vv?vv.offsetTop:0, h=vv?vv.height:innerHeight;
+    box.style.top=top+'px'; const bh=box.offsetHeight;
+    document.body.style.setProperty('--tnt',(top+bh)+'px'); document.body.style.setProperty('--tnh',(h-bh)+'px'); };
   if(window.visualViewport){ visualViewport.addEventListener('resize',adatta); visualViewport.addEventListener('scroll',adatta); }
   function apri(id){ if(!window.TEXTEL) return; const c=TEXTEL.testo(id); if(!c) return;
-    notaId=id; box.querySelector('.tb-tit').textContent=c.title||'untitled'; ta.value=c.text; box.hidden=false; adatta(); ta.scrollTop=0;
+    TEXTEL.assicura(id);
+    notaId=id; box.querySelector('.tb-tit').textContent=c.title||'untitled'; box.hidden=false;
+    document.body.classList.add('telnota-on'); segnaNota(); adatta(); if(right) right.scrollTop=0;
     history.pushState({telnota:id},''); }
   function chiudi(){ if(notaId===null) return; const id=notaId; notaId=null;
-    try{ TEXTEL.scrivi(id, ta.value); }catch(e){}
-    box.hidden=true; ta.blur();
+    const a=document.activeElement; if(a && a.blur) a.blur();
+    try{ TEXTEL.salva(); }catch(e){}
+    box.hidden=true; document.body.classList.remove('telnota-on');
+    if(branch) branch.querySelectorAll('.tn-on,.tn-anc').forEach(x=>x.classList.remove('tn-on','tn-anc'));
     setTimeout(()=>{ const row=id==='abs' ? document.querySelector('#tree .absrow') : document.querySelector('#tree .trow[data-id="'+id+'"]'); if(row) row.scrollIntoView({block:'center'}); },50); }
   box.querySelector('.tb-done').onclick=()=>{ if(history.state && history.state.telnota!==undefined) history.back(); else chiudi(); };
   addEventListener('popstate',()=>{ if(notaId!==null) chiudi(); });
-  addEventListener('pagehide',()=>{ if(notaId!==null) try{ TEXTEL.scrivi(notaId, ta.value); }catch(e){} });
-  document.addEventListener('visibilitychange',()=>{ if(document.hidden && notaId!==null) try{ TEXTEL.scrivi(notaId, ta.value); }catch(e){} });
+  addEventListener('pagehide',()=>{ if(notaId!==null) try{ TEXTEL.salva(); }catch(e){} });
+  document.addEventListener('visibilitychange',()=>{ if(document.hidden && notaId!==null) try{ TEXTEL.salva(); }catch(e){} });
   // la finestra «File» mette il fuoco sul primo campo e sul telefono apre la tastiera: lo si toglie
   const dlg=document.getElementById('dlg');
   if(dlg) new MutationObserver(()=>{ if(tel() && dlg.open) setTimeout(()=>{ const a=document.activeElement; if(a && dlg.contains(a) && /INPUT|TEXTAREA/.test(a.tagName)) a.blur(); },0); }).observe(dlg,{attributes:true,attributeFilter:['open']});
