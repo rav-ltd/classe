@@ -4,7 +4,7 @@ RAV, 22/12, tramite la chat «Texteract · Android»: «nel menu file aggiungi f
 perennemente». Forma del Doc (vedi CLAUDE.md, «Ponte con Google Docs» e «Forma delle matrici»): titolo generale in stile
 Titolo; Abstract fra il titolo e l'elenco; titoli delle sezioni come elenco numerato a livelli 0-3 (numero di partenza da
 `project.inizi`); il testo di ogni sezione nella sua nota a piè di pagina. Stili scritti nel .docx (niente updateTextStyle
-dopo: in Docs `weightedFontFamily` azzera il grassetto): Cambria; voci a interlinea 130 %, 8 pt dopo, livelli 0-1 in
+dopo: in Docs `weightedFontFamily` azzera il grassetto): Cambria; voci a interlinea 1 (RAV, 22/12: «nell'elenco metti un'interlinea ragionevole tipo 1»; prima 130 %), 8 pt dopo, livelli 0-1 in
 grassetto a 12 pt, livelli 2-3 a 11 pt; note a 10 pt, interlinea 115 %, 12 pt dopo. «Senza pagine» lo mette il ponte
 dopo l'importazione (documentFormat). Ricava lo stesso metodo di conversioni/dopo-destra-e-sinistra.py.
 Solo libreria standard: gira anche in Pyodide."""
@@ -44,7 +44,7 @@ def _stili():
     return ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles %s>'
             '<w:docDefaults><w:rPrDefault><w:rPr>%s<w:sz w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults>'
             '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>'
-            '<w:pPr><w:spacing w:after="160" w:line="312" w:lineRule="auto"/></w:pPr></w:style>'
+            '<w:pPr><w:spacing w:after="160" w:line="240" w:lineRule="auto"/></w:pPr></w:style>'
             '<w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/>'
             '<w:pPr><w:spacing w:after="240"/></w:pPr><w:rPr><w:sz w:val="52"/></w:rPr></w:style>'
             '<w:style w:type="paragraph" w:styleId="FootnoteText"><w:name w:val="footnote text"/><w:basedOn w:val="Normal"/>'
