@@ -619,6 +619,36 @@ def piano_corpo(remoto, diff):
     return richieste, nuove
 
 
+def riconcilia(base, locale, remoto):
+    """Base completata con le scritture di un giro rimasto a metà (22/12: con il Wi-Fi debole del Mac un giro ha inserito voci
+    nel Doc e si è fermato prima di salvare la base; il giro dopo le ha rimandate, doppioni, e le ha prese per modifiche del Doc).
+    Una voce del Doc che la base non conosce e che ha il titolo di una voce che Texteract sta per mandare come nuova si
+    considera già scritta, con il testo che ha nel Doc (se il giro si è fermato prima della nota, il giro dopo la scrive). La base solo cresce: le cancellazioni fatte nel Doc restano tali."""
+    noti = {b['key'] for b in base}
+    m = allinea(base, locale)
+    libere = {}
+    for j, i in enumerate(m):
+        if i is None:
+            libere.setdefault(locale[j]['title'], []).append(j)
+    aggiunte = {}
+    for k, r in enumerate(remoto):
+        lista = libere.get(r['title'])
+        if r['key'] not in noti and lista:
+            aggiunte[k] = dict(r, level=locale[lista.pop(0)]['level'])
+    if not aggiunte:
+        return base
+    pos = {b['key']: n for n, b in enumerate(base)}
+    out, ultimo = list(base), None
+    # ogni voce aggiunta va dopo l'ultima voce nota che la precede nel Doc
+    for k, r in enumerate(remoto):
+        if r['key'] in pos:
+            ultimo = r['key']
+        elif k in aggiunte:
+            dove = out.index(next(b for b in out if b['key'] == ultimo)) + 1 if ultimo else 0
+            out.insert(dove, aggiunte[k]); ultimo = aggiunte[k]['key']; pos[ultimo] = -1
+    return out
+
+
 def livelli_voluti(base, locale, remoto):
     """Il livello che ogni voce di `remoto` (il Doc dopo le scritture) deve avere: quello di Texteract per ogni voce che
     Texteract ha (i livelli sono suoi, 22/12), quello del Doc per le voci che ci sono solo nel Doc."""
@@ -767,6 +797,8 @@ def sincronizza(api, doc_id, base, locale, scelte=None, titoli=('', ''), abstrac
             pulite = len(via)
             doc = api.get(doc_id)
     remoto = leggi(doc)
+    if base is not None:
+        base = riconcilia(base, locale, remoto)     # scritture di un giro rimasto a metà: già fatte, non da rimandare
     rt = intestazione(doc)
     t_base, t_loc = titoli
     t_rem = rt['text'] if rt else ''

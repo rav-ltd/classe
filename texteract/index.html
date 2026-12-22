@@ -403,7 +403,7 @@ textarea.stitle{resize:none;overflow:hidden;line-height:1.3;padding:0;flex:1 1 2
 </head>
 <body>
 <div id="texsplash"></div>
-<script src="config.js?v=f7780d52ac"></script><script>window.TEX_WEB_V="f7780d52ac";</script><script src="texweb.js?v=f7780d52ac"></script>
+<script src="config.js?v=8eb03c1022"></script><script>window.TEX_WEB_V="8eb03c1022";</script><script src="texweb.js?v=8eb03c1022"></script>
 <script>
 function texLogoHTML(){ return '<div class="texlogo"><canvas width="240" height="240"></canvas><div class="texname">texteract</div></div>'; }
 function texLogo(cv){
@@ -1440,7 +1440,7 @@ async function doSave(force){
   try{
     const r=await gs('api_save', c.name, serialize(), force?null:c.revision, {backup:c.needBackup, tabLevel, title:c.title});
     if(c!==conn){ if(!r.conflict){ c.revision=r.revision; c.needBackup=false; } return; }   // nel frattempo si è aperto un altro testo
-    if(r.conflict){ conn.locked=true; setStatus('warn','The file changed elsewhere'); showConflict(); }
+    if(r.conflict){ conn.locked=true; setStatus('warn','The file changed elsewhere'); avvisoConflitto(); }
     else{
       ok=true; conn.revision=r.revision; conn.needBackup=false; savedVer=v; docPresto(); setTimeout(drvStato,400);
       if(conn.imported){ conn.imported=false; if(conn.impBanner){ conn.impBanner=false; banner(''); } }
@@ -1554,13 +1554,16 @@ function showConnectTexteract(){
     };
   });
 }
+function avvisoConflitto(){ banner('The text changed elsewhere (in the Doc or another window). Your version stays on screen and is not lost: choose when you are ready.','Choose…',()=>{ banner(''); showConflict(); }); }
+function senzaFuoco(d){ d.tabIndex=-1; setTimeout(()=>{ d.focus(); },0); d.addEventListener('keydown',e=>{ if(e.key==='Enter' && e.target===d) e.preventDefault(); }); }
 function showConflict(){
   showDlg(`<h3>The text changed elsewhere</h3><p>Since the last save the file was changed outside this window, usually by a Drive sync. If you overwrite, that version is kept as a copy in the Texteract/Copie folder of your Drive.</p>`+
     `<div class="row"><button class="btn pri" id="cfreload">Open the new version</button><button class="btn" id="cfover">Overwrite</button><button class="btn" id="cflater">Decide later</button></div>`,
   d=>{
     d.querySelector('#cfreload').onclick=async()=>{ closeDlg(); await loadDoc(conn.name); };
     d.querySelector('#cfover').onclick=async()=>{ closeDlg(); conn.locked=false; conn.needBackup=true; await doSave(true); };
-    d.querySelector('#cflater').onclick=closeDlg;
+    d.querySelector('#cflater').onclick=()=>{ closeDlg(); avvisoConflitto(); };
+    senzaFuoco(d);
   });
 }
 $('#docbtn').addEventListener('click',()=>{ if(conn && conn.url && IN_GS) showConnect(); else showConnect(); });
@@ -1915,14 +1918,14 @@ async function docGiro(scelte){
   try{
     const r=await gs('api_docSync',nome,scelte||null);
     if(!conn||conn.name!==nome) return;
-    if(r.conflitti){ gdStato('attesa','Doc: to decide'); showDocConflitti(r.conflitti); }
+    if(r.conflitti){ gdStato('attesa','Doc: to decide'); banner('Some sections were changed both here and in the Google Doc.','Choose…',()=>{ banner(''); showDocConflitti(r.conflitti); }); }
     else if(r.offline){ gdStato('attesa','Doc: offline'); }
     else if(r.errore){ gdStato('attesa','Doc: error'); toast('Google Doc: '+r.errore); }
     else if(r.occupato){ docPresto(); }
     else if(r.collegato===false){ conn.gdoc=null; gdStato('',''); updConnUI(); }
     else{
       if(r.livelli && r.livelli.length){ const k=r.livelli.join('|'); if(k!==avvisoLivelli){ avvisoLivelli=k; toast('In the Google Doc these sections are at another level: '+r.livelli.slice(0,3).join(', ')+(r.livelli.length>3?'…':'')+'. Its list does not start from 1, and Texteract cannot change levels there without renumbering it: set them in the Doc (Tab).'); } }
-      if(r.cambiato){ if(ver===savedVer && !saving && !scriveOra()) applicaDalDoc(r.project,r.revision); else { conn.locked=true; showConflict(); } }
+      if(r.cambiato){ if(ver===savedVer && !saving && !scriveOra()) applicaDalDoc(r.project,r.revision); else { conn.locked=true; avvisoConflitto(); } }
       gdStato('','');
     }
   }catch(e){ gdStato('attesa','Doc: error'); }
