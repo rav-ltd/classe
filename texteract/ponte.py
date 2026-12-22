@@ -140,12 +140,13 @@ def giro(token, st_json, proj_json, scelte_json):
     a_loc = proj_loc.get('abstract') or ''
     p_loc = gdocs.norma_appunti(proj_loc.get('appunti'))
     try:
-        fermo = 'titolo' in st and t_loc == t_base and st.get('abstract') == a_loc and st.get('appunti') == p_loc and 'inizi' in st and not st.get('vuote_chiavi') and \
+        fermo = 'titolo' in st and t_loc == t_base and st.get('abstract') == a_loc and st.get('appunti') == p_loc and 'inizi' in st and not st.get('vuote_chiavi') and st.get('livelli_ok', True) and not st.get('verifica') and \
             [(v['level'], v['title'], v['text']) for v in locale] == [(v['level'], v['title'], v['text']) for v in st['base']]
         if fermo and not scelte and st.get('versione') and API.versione(st['docId']) == st['versione']:
             return json.dumps({'cambiato': False, 'scritto': 0})
         res = gdocs.sincronizza(API, st['docId'], st['base'], locale, scelte or {}, (t_base, t_loc), (st.get('abstract'), a_loc),
-                                (st.get('appunti'), p_loc), (st.get('vuote_chiavi'), st.get('vuote_rev')))
+                                (st.get('appunti'), p_loc), (st.get('vuote_chiavi'), st.get('vuote_rev')),
+                                rifai_elenco=st.get('tentativi_livelli', 0) < 3)
         ver_doc = API.versione(st['docId'])
     except OSError as e:
         return json.dumps({'offline': True, 'motivo': str(e)[:200]})
@@ -185,6 +186,9 @@ def giro(token, st_json, proj_json, scelte_json):
             project['appunti'] = p_res
     st['base'] = _solo_voci(voci); st['ora'] = datetime.now().isoformat(timespec='seconds'); st['versione'] = ver_doc
     st['vuote_chiavi'], st['vuote_rev'] = (res.get('vuote') or (None, None))
+    st['livelli_ok'] = res.get('livelli_ok', True)   # livelli del Doc da rifare al giro dopo; al terzo tentativo fallito si smette e si avvisa
+    st['tentativi_livelli'] = 0 if st['livelli_ok'] else st.get('tentativi_livelli', 0) + 1
+    st['verifica'] = bool(res.get('scritto'))   # dopo un giro che ha scritto, il giro dopo rilegge tutto il Doc (Docs rifà l'elenco da sé)
     st['titolo'] = res['titolo']; st['inizi'] = res.get('inizi', [1, 1, 1, 1]); st['abstract'] = res.get('abstract', '')
     if 'appunti' in res:
         st['appunti'] = res['appunti']
