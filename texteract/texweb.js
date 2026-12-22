@@ -458,7 +458,7 @@
       const d = { ...att.dati, gdocs: r.stato };
       if (r.cambiato) { d.project = r.project; d.salvato = new Date().toISOString().slice(0, 19); }
       metti(name, d);
-      return { cambiato: !!r.cambiato, project: r.project, revision: cache[name].revision, ora: ora(), scritto: r.scritto };
+      return { cambiato: !!r.cambiato, project: r.project, revision: cache[name].revision, ora: ora(), scritto: r.scritto, livelli: r.livelli || [] };
     },
     // link incollato (RAV, 21/12: «permetti di aprire google docs da link copiato»). Con drive.file Texteract apre
     // un Doc solo se è suo o se è stato scelto nel selettore: se il Doc non è ancora autorizzato, il selettore si apre

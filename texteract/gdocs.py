@@ -110,6 +110,31 @@ def leggi(doc):
     return voci
 
 
+def voci_vuote(doc):
+    """Le voci vuote dell'elenco dei titoli (punto senza testo né nota), che `leggi` salta. La chiave dice dove stanno: la
+    voce non vuota che le precede e il loro ordine dopo di essa, così resta uguale da un giro all'altro se nessuno tocca il Doc."""
+    if 'content' in doc and 'tabs' not in doc:
+        doc = doc['content']
+    tab = doc['tabs'][0]['documentTab'] if 'tabs' in doc else doc
+    voci = leggi(doc)
+    corpo = tab['body']['content']
+    fine = corpo[-1]['endIndex'] if corpo else 0
+    out, n, prima = [], 0, None
+    for e in corpo:
+        p = e.get('paragraph')
+        if not p or not p.get('bullet'):
+            continue
+        dopo = [v for v in voci if v['start'] < e['startIndex']]
+        k = dopo[-1]['key'] if dopo else '-'
+        if k != prima:
+            prima, n = k, 0
+        testo = ''.join(r.get('textRun', {}).get('content', '') for r in p['elements'])
+        if testo.strip() or any('footnoteReference' in r for r in p['elements']) or e['endIndex'] >= fine:
+            continue
+        out.append({'key': '%s#%d' % (k, n), 'start': e['startIndex'], 'end': e['endIndex']}); n += 1
+    return out
+
+
 def inizi(doc):
     """Numero di partenza dell'elenco dei titoli per i livelli 0-3 (RAV, 20/12: «se nell'elenco … i numeri iniziano da x
     (ad esempio da 0) tu rispettalo in texteract»). Dalle proprietà dell'elenco della prima voce; 1 se mancano."""
@@ -220,6 +245,8 @@ def richieste_abstract(za, testo):
     rq.append({'updateParagraphStyle': {'range': rng, 'paragraphStyle': {'namedStyleType': 'NORMAL_TEXT',
                                         'indentStart': {'magnitude': 0, 'unit': 'PT'}, 'indentFirstLine': {'magnitude': 0, 'unit': 'PT'}},
                                         'fields': 'namedStyleType,indentStart,indentFirstLine'}})
+    rq.append({'updateTextStyle': {'range': rng, 'textStyle': {'weightedFontFamily': {'fontFamily': 'Cambria'}, 'baselineOffset': 'NONE'},
+                                   'fields': 'weightedFontFamily,baselineOffset'}})      # prima del grassetto, che azzera
     rq.append({'updateTextStyle': {'range': rng, 'textStyle': {}, 'fields': 'bold,italic,backgroundColor'}})
     for da, z, campo in stili:
         rq.append(_stile(None, a + da, a + z, campo))
@@ -519,6 +546,18 @@ def richieste_nota(fid, fend, testo):
     return rq
 
 
+def _stile_titolo(da, a, livello):
+    """Stile esplicito di un titolo nuovo dell'elenco (22/12: i titoli nuovi prendevano l'apice del richiamo di nota della voce
+    sopra). Come le matrici: Cambria, livelli 0-1 in grassetto a 12 pt, 2-3 a 11 pt. Il grassetto va dopo il carattere, perché
+    `weightedFontFamily` lo azzera."""
+    rng = {'startIndex': da, 'endIndex': a}
+    return [{'updateTextStyle': {'range': rng, 'textStyle': {'weightedFontFamily': {'fontFamily': 'Cambria'},
+                                                              'fontSize': {'magnitude': 12 if livello < 2 else 11, 'unit': 'PT'},
+                                                              'baselineOffset': 'NONE'},
+                                 'fields': 'weightedFontFamily,fontSize,baselineOffset'}},
+            {'updateTextStyle': {'range': rng, 'textStyle': {'bold': livello < 2, 'italic': False}, 'fields': 'bold,italic'}}]
+
+
 def piano_corpo(remoto, diff):
     """Richieste per il corpo del Doc (titoli, sezioni nuove, sezioni tolte), dalla fine all'inizio.
 
@@ -554,6 +593,7 @@ def piano_corpo(remoto, diff):
             x = remoto[0]['start']
             for v in reversed(voci):
                 rq.append({'insertText': {'location': {'index': x}, 'text': v['title'] + '\n'}})
+                rq += _stile_titolo(x, x + u16(v['title']), v['level'])
                 if v['text']:
                     rq.append({'createFootnote': {'location': {'index': x + u16(v['title'])}}}); fn.append(v)
             gruppi.append((x - 0.25, rq, fn))
@@ -562,6 +602,7 @@ def piano_corpo(remoto, diff):
             x = r['end'] - 1
             for v in reversed(voci):
                 rq.append({'insertText': {'location': {'index': x}, 'text': '\n' + v['title']}})
+                rq += _stile_titolo(x + 1, x + 1 + u16(v['title']), v['level'])
                 if v['text']:
                     rq.append({'createFootnote': {'location': {'index': x + 1 + u16(v['title'])}}}); fn.append(v)
             gruppi.append((x + 0.75, rq, fn))
@@ -702,7 +743,7 @@ class Docs:
 
 # ------------------------------------------------------------------ un giro di sincronizzazione
 
-def sincronizza(api, doc_id, base, locale, scelte=None, titoli=('', ''), abstracts=(None, ''), appunti=None):
+def sincronizza(api, doc_id, base, locale, scelte=None, titoli=('', ''), abstracts=(None, ''), appunti=None, vuote=None):
     """Un giro: legge il Doc, confronta, scrive nel Doc ciò che è cambiato in Texteract, rilegge.
 
     base: voci (con key) dell'ultimo giro, o None al primo collegamento (il Doc vince).
@@ -711,6 +752,15 @@ def sincronizza(api, doc_id, base, locale, scelte=None, titoli=('', ''), abstrac
     """
     scelte = scelte or {}
     doc = api.get(doc_id)
+    # voci vuote dell'elenco (Texteract non le ha e non le manda più): si tolgono solo se c'erano già alla fine del giro prima e
+    # da allora nessuno ha toccato il Doc (stessa revisione), così non si toglie mai una voce che qualcuno sta scrivendo in Docs.
+    # vuote = (chiavi, revisione del Doc) del giro prima
+    if vuote and vuote[0] and vuote[1] == revisione_doc(doc):
+        via = [v for v in voci_vuote(doc) if v['key'] in vuote[0]]
+        if via:
+            api.batch(doc_id, [{'deleteContentRange': {'range': {'startIndex': v['start'], 'endIndex': v['end']}}}
+                               for v in sorted(via, key=lambda v: -v['start'])], revisione_doc(doc))
+            doc = api.get(doc_id)
     remoto = leggi(doc)
     rt = intestazione(doc)
     t_base, t_loc = titoli
@@ -769,9 +819,15 @@ def sincronizza(api, doc_id, base, locale, scelte=None, titoli=('', ''), abstrac
     # livelli: dopo le scritture ogni voce del Doc prende il livello di Texteract se in Texteract è nuova o vi ha cambiato livello;
     # le altre tengono quello del Doc. Le voci si accoppiano per titolo (prima si chiedeva che tutti i titoli fossero uguali: con
     # una sezione cambiata nel Doc o una voce vuota il controllo saltava e le sezioni nuove restavano al livello di quella sopra)
+    livelli_diversi = []
     if not any(True for c in diff['conflitti'] if scelte.get(c['key']) == 'doc'):
         livelli = livelli_voluti(base, locale, remoto)
         rq = richieste_livelli(remoto, livelli) if remoto else []
+        if rq and inizi(doc) != [1, 1, 1, 1]:
+            # rifare l'elenco lo farebbe ripartire da 1 (l'API non sa fissare il numero di partenza): il Doc tiene i suoi
+            # livelli, Texteract i suoi, e la pagina avvisa (22/12, «0 Introduzione» diventata «1»)
+            livelli_diversi = [v['title'] for v, l in zip(remoto, livelli) if v['level'] != l]
+            rq = []
         if rq:
             api.batch(doc_id, rq)
             scritto += len(rq)
@@ -782,9 +838,13 @@ def sincronizza(api, doc_id, base, locale, scelte=None, titoli=('', ''), abstrac
         za = zona_abstract(doc)
         abstract = za['text'] if za else ''
     ris = {'voci': remoto, 'conflitti': [], 'scritto': scritto, 'risolti': risolti, 'titolo': titolo, 'inizi': inizi(doc),
-           'abstract': abstract, 'doc_cambiato': doc_cambiato or any(c['scelta'] == 'doc' for c in risolti)}
+           'abstract': abstract, 'doc_cambiato': doc_cambiato or any(c['scelta'] == 'doc' for c in risolti),
+           'livelli_diversi': livelli_diversi}
     if appunti is not None:          # (base, testo dello Scratchpad): la scheda è un'altra, gli indici non si toccano
         ga = giro_appunti(api, doc_id, doc, appunti[0], appunti[1])
         ris['appunti'], ris['appunti_scartati'] = ga['appunti'], ga['scartati']
         ris['scritto'] += ga['scritto']
+    if voci_vuote(doc) or vuote:
+        fin = api.get(doc_id)                    # stato finale, dopo tutte le scritture del giro
+        ris['vuote'] = ([v['key'] for v in voci_vuote(fin)], revisione_doc(fin))
     return ris
