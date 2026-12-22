@@ -158,7 +158,7 @@ def giro(token, st_json, proj_json, scelte_json):
         project = gdocs.progetto_da_voci(voci); project['titolo'] = res['titolo']; project['inizi'] = res.get('inizi', [1, 1, 1, 1])
         project['abstract'] = res.get('abstract', '')
         gdocs.porta_colori(proj_loc, project)
-        for k in ('lingua', 'obiettivo'):          # il Doc non le conosce: restano quelle del testo
+        for k in ('lingua', 'obiettivo', 'appunti'):          # il Doc non le conosce: restano quelle del testo
             if proj_loc.get(k):
                 project[k] = proj_loc[k]
     st['base'] = _solo_voci(voci); st['ora'] = datetime.now().isoformat(timespec='seconds'); st['versione'] = ver_doc
