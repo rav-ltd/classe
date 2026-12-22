@@ -86,7 +86,7 @@
     if (attesaGesto) return attesaGesto;
     attesaGesto = new Promise((ok, ko) => {
       let fatto = false;
-      const via = () => { document.removeEventListener('click', su, true); document.removeEventListener('pointerup', su, true); };
+      const via = () => { document.removeEventListener('click', su, true); document.removeEventListener('pointerup', su, true); document.removeEventListener('touchend', su, true); };
       const utile = () => sporchi().length && !(document.body && document.body.classList.contains('telnota-on'));
       const chiedi = () => {
         if (fatto || !inLinea() || !tokenClient || !utile() || !gestoVivo()) return false;
@@ -100,7 +100,7 @@
         if (t && t.closest && t.closest('textarea, input, [contenteditable="true"], #texweb-velo')) return;   // si sta scrivendo
         [60, 400, 1000].forEach(ms => setTimeout(chiedi, ms));
       };
-      document.addEventListener('click', su, true); document.addEventListener('pointerup', su, true);
+      document.addEventListener('click', su, true); document.addEventListener('pointerup', su, true); document.addEventListener('touchend', su, true);
     });
     return attesaGesto;
   }
