@@ -222,10 +222,10 @@
   }
   /* ---------------- copia locale e coda verso il Drive (modo Google) ----------------
      Come la coda del Mac (RAV, 21/12, app installata sul telefono): ogni testo aperto o salvato ha una copia nel
-     browser (localStorage, chiavi texweb.ofl.<nome>: {id, dati, rev, base, sporco, forza}); il salvataggio scrive
+     browser (localStorage, chiavi texweb.ofl.<nome>: {id, dati, rev, base, baseP, fuso, sporco}); il salvataggio scrive
      subito la copia e il Drive la riceve dopo, in coda, riprovando con attese crescenti. «base» è la revisione del
-     Drive dell'ultimo scambio riuscito: se al momento dell'invio il Drive ne ha un'altra, il testo è cambiato altrove
-     e vale la regola di sempre (finestra «The text changed elsewhere»: riaprire o sovrascrivere, con copia in Copie). */
+     Drive dell'ultimo scambio riuscito: se al momento dell'invio il Drive ne ha un'altra, il testo è cambiato su un
+     altro dispositivo e le due versioni si uniscono (`fondi`), senza domande e senza toccare il testo aperto. */
   const MK = n => LS('ofl.' + n);
   const mLeggi = n => { try { return JSON.parse(localStorage.getItem(MK(n)) || 'null'); } catch (e) { return null; } };
   function mScrivi(n, x) {
@@ -235,29 +235,81 @@
   const mNomi = () => Object.keys(localStorage).filter(k => k.startsWith(LS('ofl.'))).map(k => k.slice(LS('ofl.').length));
   const sporchi = () => mNomi().filter(n => { const x = mLeggi(n); return x && x.sporco; });
   const nuovoRev = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-  const conflitti = {};                 // nome -> revisione del Drive trovata diversa dalla base
-  /* Falsi conflitti (RAV, 24/12, dal telefono: «anche se ero offline quando torno dall'editing mi dice che esiste un'altra
-     versione aperta e chiede quale usare»). Due cause: (1) con la rete che cade, il Drive riceve il file ma la risposta si
-     perde: la base resta vecchia e il giro dopo prende la nostra stessa scrittura per una versione altrui; ora la
-     revisione si sceglie prima dell'invio e si ricorda («inviando»), e se il Drive ha quella, o gli stessi dati, è nostra;
-     (2) il giro col Doc riscrive il file (stato del collegamento) e cambia la revisione senza che la pagina lo sappia:
-     ora una revisione nata solo dal giro col Doc vale come quella da cui è partita («soloDoc»). Un conflitto vero resta
-     tale, e la console dice perché. */
-  const soloDoc = {};                   // nome -> {revisione nuova: revisione di prima}, per le scritture del solo giro col Doc
+  /* Niente conflitti (RAV, 28/12: «idem per android dove ricevo continuamente messaggi di conflitti di versioni»). Il Drive
+     si legge solo all'apertura; all'invio, se vi si trova una versione altrui, si uniscono le due a partire dall'ultima
+     comune («baseP», il progetto che la pagina conosceva all'ultimo scambio): di ogni sezione, titolo o Abstract vale chi
+     l'ha cambiato; se l'hanno cambiato tutti e due vale questo dispositivo, e la versione del Drive resta in Copie. Il
+     testo aperto non si tocca: «fuso» ricorda che il Drive ha qualcosa in più, che la pagina prende alla prossima apertura.
+     Le revisioni nostre si riconoscono da «inviando», scelta prima dell'invio (24/12: risposta persa con la rete che cade). */
   const stessiDati = (a, b) => !!a && !!b && (a.title || '') === (b.title || '') && JSON.stringify(a.project || {}) === JSON.stringify(b.project || {});
-  function stessaVersione(name, a, b) {
-    let k = String(a);
-    for (let i = 0; i < 200; i++) { if (k === String(b)) return true; const p = soloDoc[name] && soloDoc[name][k]; if (!p) return false; k = String(p); }
-    return false;
+  /*FONDI*/
+  function fondi(base, mia, altra) {
+    const ug = (a, b) => JSON.stringify(a === undefined ? null : a) === JSON.stringify(b === undefined ? null : b);
+    const tre = (b, m, a) => ug(m, b) || (b === undefined && !m) ? a : m;                      // non cambiata qui: vale l'altra
+    const tit = s => String(s.title || '').trim();
+    function coppie(b, x) {                                         // per ogni sezione di b, quella di x: stesso titolo in ordine, poi per posto
+      const n = b.length, k = x.length, L = Array.from({ length: n + 1 }, () => new Array(k + 1).fill(0));
+      for (let i = n - 1; i >= 0; i--) for (let j = k - 1; j >= 0; j--) L[i][j] = tit(b[i]) === tit(x[j]) ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+      const out = new Array(n).fill(-1); let i = 0, j = 0, i0 = 0, j0 = 0;
+      const buco = (i1, j1) => { if (i1 - i0 === j1 - j0) for (let q = 0; q < i1 - i0; q++) out[i0 + q] = j0 + q; };   // rinominate
+      while (i < n && j < k) {
+        if (tit(b[i]) === tit(x[j])) { buco(i, j); out[i] = j; i++; j++; i0 = i; j0 = j; }
+        else if (L[i + 1][j] >= L[i][j + 1]) i++; else j++;
+      }
+      buco(n, k); return out;
+    }
+    function campi(b, m, a, salta) {
+      const out = {};
+      for (const c of new Set([...Object.keys(m), ...Object.keys(a)])) if (!salta.includes(c)) { const v = tre(b[c], m[c], a[c]); if (v !== undefined) out[c] = v; }
+      return out;
+    }
+    function lista(B, M, A) {
+      if (ug(M, B)) return A; if (ug(A, B) || ug(A, M)) return M;
+      const bm = coppie(B, M), ba = coppie(B, A), diM = new Map(), diA = new Map();
+      bm.forEach((j, i) => { if (j >= 0) diM.set(j, i); }); ba.forEach((j, i) => { if (j >= 0) diA.set(j, i); });
+      const out = [];                                               // {s, b: posto in B, a: posto in A}
+      M.forEach((m, j) => {
+        const i = diM.get(j);
+        if (i === undefined) {                                      // nuova qui; se è nuova e uguale anche di là, una sola volta
+          const q = A.findIndex((x, y) => !diA.has(y) && ug(x, m) && !out.some(o => o.a === y));
+          out.push({ s: m, a: q < 0 ? undefined : q }); return;
+        }
+        const a = ba[i] >= 0 ? A[ba[i]] : null;
+        if (!a) { if (!ug(m, B[i])) out.push({ s: m }); return; }   // tolta di là: resta solo se cambiata qui
+        out.push({ a: ba[i], s: { ...campi(B[i], m, a, ['sections']), sections: lista(B[i].sections || [], m.sections || [], a.sections || []) } });
+      });
+      A.forEach((a, y) => {
+        if (out.some(o => o.a === y)) return;
+        const i = diA.get(y);
+        if (i !== undefined && (bm[i] >= 0 || ug(a, B[i]))) return; // tolta qui e intatta di là (o già trattata sopra)
+        let p = -1; for (let z = y - 1; z >= 0 && p < 0; z--) p = out.findIndex(o => o.a === z);
+        out.splice(p + 1, 0, { s: a, a: y });                       // nuova di là, dopo quella che le sta prima
+      });
+      return out.map(o => o.s);
+    }
+    base = base || {}; altra = altra || {};
+    return { ...campi(base, mia, altra, ['sections']), sections: lista(base.sections || [], mia.sections || [], altra.sections || []) };
+  }
+  /*FINE FONDI*/
+  const avviso = t => { try { window.TEXTEL && window.TEXTEL.avvisa(t); } catch (e) { } };
+  function unisci(x, altra) {              // x: copia locale; altra: dati del Drive. Senza una base comune vale la versione locale
+    const d = { ...x.dati, project: x.baseP ? fondi(x.baseP, x.dati.project || {}, altra.project || {}) : (x.dati.project || {}) };
+    const mio = x.dati.gdocs, suo = altra.gdocs;                    // stato del collegamento al Doc: il giro più recente
+    if (mio && suo && mio.docId === suo.docId && String(suo.ora || '') > String(mio.ora || '')) d.gdocs = suo;
+    return d;
   }
   function ricorda(name, id, dati, rev) {   // dopo una lettura dal Drive: copia pulita
     mScrivi(name, { id, dati, rev, base: rev, sporco: false });
     cache[name] = { id, dati, revision: rev };
   }
-  function metti(name, dati, forza) {        // ogni scrittura passa da qui: copia locale, poi coda
+  function metti(name, dati) {        // ogni scrittura passa da qui: copia locale, poi coda
     const x = mLeggi(name) || {}, rev = nuovoRev();
     const id = x.id || (cache[name] && cache[name].id) || null;
-    mScrivi(name, { id, dati, rev, base: x.base || null, sporco: true, forza: !!(forza || x.forza), inviando: x.inviando || null });
+    // un'altra scheda dello stesso browser ha scritto nel frattempo: vale questa, l'altra versione resta in Copie
+    if (x.rev && cache[name] && cache[name].revision && x.rev !== cache[name].revision && !stessiDati(x.dati, dati)) copia(name, "versione di un'altra scheda", x.dati);
+    // «baseP»: il progetto dell'ultimo scambio, da cui si uniscono le versioni; resta quello finché l'invio non riesce
+    const baseP = x.sporco || x.fuso ? x.baseP : x.dati && x.dati.project;
+    mScrivi(name, { id, dati, rev, base: x.base || null, baseP, fuso: !!x.fuso, sporco: true, inviando: x.inviando || null, fusoInvio: !!x.fusoInvio });
     cache[name] = { id, dati, revision: rev };
     clearTimeout(tManda); tManda = setTimeout(manda, 2500);
     return rev;
@@ -276,47 +328,43 @@
     mandando = true;
     try {
       for (let giro = 0; giro < 5; giro++) {
-        const lista = sporchi().filter(n => !conflitti[n]);
+        const lista = sporchi();
         if (!lista.length) break;
         for (const n of lista) {
           const x = mLeggi(n); if (!x || !x.sporco) continue;
           inAttesa++;
           try {
             const id = x.id || await idDi(n);
-            if (id && x.base) {
+            let invio = x.dati, fuso = false;
+            if (id) {
               const m = await g('GET', `${D}/${id}?fields=appProperties,version,modifiedTime,lastModifyingUser(displayName)`), rv = revDi(m);
-              if (rv !== x.base) {
-                if (rv === x.inviando) {
-                  console.info('Texteract: «' + n + '» già nel Drive (risposta persa, revisione ' + rv + '): nessun conflitto');
-                  x.base = rv; mScrivi(n, { ...x, base: rv });
-                } else {
-                  const altra = await leggiFile(id);
-                  if (stessiDati(altra.dati, x.dati)) {
-                    console.info('Texteract: «' + n + '» nel Drive ha gli stessi dati (revisione ' + rv + '): nessun conflitto');
-                    const y0 = mLeggi(n) || x;
-                    if (y0.rev === x.rev) { mScrivi(n, { ...y0, base: rv, sporco: false, forza: false, inviando: null }); ultima = new Date(); continue; }
-                    mScrivi(n, { ...y0, base: rv }); continue;   // salvato di nuovo nel frattempo: parte al giro dopo, con la base giusta
+              const nostra = rv === x.base || rv === x.inviando;
+              if (!nostra || x.fuso || (rv === x.inviando && x.fusoInvio)) {   // il Drive ha qualcosa che la pagina non conosce
+                const altra = await leggiFile(id);
+                if (!stessiDati(altra.dati, x.dati)) {
+                  if (!nostra) {
+                    console.info('Texteract: «' + n + '» cambiato altrove (base ' + x.base + ', Drive ' + rv + ', ' + m.modifiedTime + '): versioni unite');
+                    await copia(n, 'versione di un altro dispositivo', altra.dati);
                   }
-                  console.warn('Texteract: conflitto su «' + n + '»: base ' + x.base + ', Drive ' + rv + ', in invio ' + x.inviando +
-                    ', scritto da ' + ((m.lastModifyingUser && m.lastModifyingUser.displayName) || '?') + ' alle ' + m.modifiedTime + ' (' + ((m.appProperties && m.appProperties.texteract) ? 'Texteract' : 'altro programma') + ')');
-                  if (!x.forza) { conflitti[n] = rv; continue; }
-                  await copia(n, 'backup', altra.dati);    // sovrascrivere: la versione del Drive resta in Copie
+                  invio = unisci(x, altra.dati);
+                  fuso = !stessiDati(invio, x.dati);
+                  if (fuso && !nostra) avviso('This text was also changed on another device: the changes were merged, and you will see them when you reopen it.');
                 }
               }
             }
             const revNuova = nuovoRev();
-            mScrivi(n, { ...(mLeggi(n) || x), inviando: revNuova });   // se la risposta si perde, il giro dopo la riconosce
-            const w = await scriviFile(n, x.dati, id, revNuova);
-            const y = mLeggi(n) || x;
-            if (y.rev === x.rev) mScrivi(n, { id: w.id, dati: x.dati, rev: x.rev, base: w.revision, sporco: false, inviando: null });
-            else mScrivi(n, { ...y, id: w.id, base: w.revision, forza: false, inviando: null });   // salvato di nuovo durante l'invio: resta in coda
+            mScrivi(n, { ...(mLeggi(n) || x), inviando: revNuova, fusoInvio: fuso });   // se la risposta si perde, il giro dopo la riconosce
+            const w = await scriviFile(n, invio, id, revNuova);
+            const y = mLeggi(n) || x, fatto = { id: w.id, base: w.revision, baseP: fuso || y.rev !== x.rev ? x.dati.project : undefined, fuso, inviando: null, fusoInvio: false };
+            if (y.rev === x.rev) mScrivi(n, { dati: x.dati, rev: x.rev, sporco: false, ...fatto });
+            else mScrivi(n, { ...y, ...fatto });   // salvato di nuovo durante l'invio: resta in coda
             if (cache[n]) cache[n].id = w.id;
             ultima = new Date();
           } finally { inAttesa--; }
         }
       }
       prove = 0;
-      errore = Object.keys(conflitti).length ? 'The text changed elsewhere' : null;
+      errore = null;
     } catch (e) {
       errore = /offline/.test(e.message) ? 'offline' : e.message;
       prove++; tManda = setTimeout(manda, Math.min(120000, 10000 * 2 ** Math.min(prove - 1, 4)));
@@ -373,6 +421,21 @@
   const nascosti = () => { try { return new Set(JSON.parse(localStorage.getItem(LS('nascosti')) || '[]')); } catch (e) { return new Set(); } };
   const dataBreve = iso => { const d = new Date(iso), p = n => String(n).padStart(2, '0'); return `${p(d.getDate())}/${p(d.getMonth() + 1)} ${p(d.getHours())}:${p(d.getMinutes())}`; };
 
+  async function giroDoc(name, fn) {
+    let c; try { c = await datiAttuali(name); } catch (e) { return { esce: { offline: true } }; }
+    const dati = c.dati;
+    if (!dati.gdocs) return { esce: { collegato: false } };
+    if (inAttesa) return { esce: { occupato: true } };
+    if (!inLinea()) return { esce: { offline: true } };
+    // senza token (chiesto solo quando c'è da mandare) la rete c'è: niente «Doc: offline», il giro riprova da solo
+    // (RAV, 22/12: «non capisco perche di fianco all'icona doc appare la scritta doc offline»)
+    if (senzaRete) return { esce: { occupato: true } };
+    let r;
+    try { r = JSON.parse(await py(fn, await tok(), JSON.stringify(dati.gdocs), JSON.stringify(dati.project || {}))); }
+    catch (e) { return { esce: /offline/.test(e.message) ? { offline: true } : { errore: e.message } }; }
+    return r.offline || r.errore ? { esce: r } : { r, dati };
+  }
+
   const API = {
     async bootstrap() {
       await pronto; try { await cart(); } catch (e) { }      // senza rete: la cartella si trova dopo
@@ -406,17 +469,18 @@
       let id = null, r = null;
       try { id = (x && x.id) || await idDi(name); if (id) r = await leggiFile(id); }
       catch (e) { if (!x || !/offline/.test(e.message)) throw e; }     // senza rete: la copia locale
-      if (r && x && x.sporco && !conflitti[name]) {
-        if (x.base && x.base !== r.revision) {
-          if (r.revision === x.inviando || stessiDati(r.dati, x.dati)) mScrivi(name, { ...x, base: r.revision });   // la scrittura era nostra
-          else { console.warn('Texteract: conflitto all\'apertura di «' + name + '»: base ' + x.base + ', Drive ' + r.revision + ', in invio ' + x.inviando); conflitti[name] = r.revision; }
+      if (r && x && x.sporco) {                                     // modifiche di qui non ancora inviate: si uniscono a ciò che ha il Drive
+        let y = { ...x, id };
+        const nostra = r.revision === x.base || r.revision === x.inviando;
+        if ((!nostra || x.fuso || (r.revision === x.inviando && x.fusoInvio)) && !stessiDati(r.dati, x.dati)) {
+          if (!nostra) await copia(name, 'versione di un altro dispositivo', r.dati);
+          y = { ...y, dati: unisci(x, r.dati) };
         }
-        cache[name] = { id, dati: x.dati, revision: x.rev };        // modifiche di qui non ancora inviate: restano, e partono
-        if (!x.id) mScrivi(name, { ...x, id });
+        y = { ...y, rev: nuovoRev(), base: r.revision, baseP: r.dati.project, fuso: false, inviando: null, fusoInvio: false };
+        mScrivi(name, y);
+        cache[name] = { id, dati: y.dati, revision: y.rev };
         manda();
       } else if (r) {
-        if (x && x.sporco) await copia(name, 'versione di questo dispositivo', x.dati);   // «Open the new version»: la nostra resta in Copie
-        delete conflitti[name];
         ricorda(name, id, r.dati, r.revision);
       } else if (x) cache[name] = { id: x.id, dati: x.dati, revision: x.rev };
       else throw new Error('The text «' + name + '» is not in Drive.');
@@ -428,15 +492,9 @@
       opts = opts || {};
       const x = mLeggi(name), c = cache[name] || (x && { id: x.id, dati: x.dati, revision: x.rev });
       const vecchio = (c && c.dati) || {};
-      if (baseRevision && (conflitti[name] || (c && !stessaVersione(name, c.revision, baseRevision)))) {
-        console.warn('Texteract: conflitto al salvataggio di «' + name + '»: la pagina parte da ' + baseRevision + ', la copia è ' + (c && c.revision) + (conflitti[name] ? ', il Drive ha ' + conflitti[name] : ''));
-        return { conflict: true, revision: c ? c.revision : null };
-      }
-      const forza = !baseRevision;                         // «Overwrite»: si manda anche se il Drive è cambiato
-      if (forza) delete conflitti[name];
       const d = { v: 1, title: opts.title || vecchio.title || name, tabLevel: opts.tabLevel || 0, doc: vecchio.doc || null, project, salvato: new Date().toISOString().slice(0, 19) };
       if (vecchio.gdocs) d.gdocs = vecchio.gdocs;
-      const rev = metti(name, d, forza);
+      const rev = metti(name, d);
       localStorage.setItem(LS('ultimo'), name);
       return { ok: true, revision: rev };
     },
@@ -473,28 +531,22 @@
       if (c.dati.gdocs) { const d = { ...c.dati }; delete d.gdocs; metti(name, d); }
       return { ok: true };
     },
-    async docSync(name, scelte) {
-      let c; try { c = await datiAttuali(name); } catch (e) { return { offline: true }; }
-      if (!c.dati.gdocs) return { collegato: false };
-      if (inAttesa) return { occupato: true };
-      if (!inLinea()) return { offline: true };
-      // senza token (chiesto solo quando c'è da mandare) la rete c'è: niente «Doc: offline», il giro riprova da solo
-      // (RAV, 22/12: «non capisco perche di fianco all'icona doc appare la scritta doc offline»)
-      if (senzaRete) return { occupato: true };
-      const rev0 = c.revision;
-      let r;
-      try { r = JSON.parse(await py('giro', await tok(), JSON.stringify(c.dati.gdocs), JSON.stringify(c.dati.project || {}), scelte ? JSON.stringify(scelte) : '')); }
-      catch (e) { return /offline/.test(e.message) ? { offline: true } : { errore: e.message }; }
-      if (r.offline || r.errore || r.conflitti) return r;
-      if (!r.stato) return { cambiato: false, revision: c.revision, ora: ora(), scritto: 0 };
-      if (r.scartate) await copia(name, 'versioni scartate', r.scartate);
-      const att = cache[name];
-      if (r.cambiato && att.revision !== rev0) return { occupato: true };
-      const d = { ...att.dati, gdocs: r.stato };
-      if (r.cambiato) { d.project = r.project; d.salvato = new Date().toISOString().slice(0, 19); }
-      const prima = att.revision, nr = metti(name, d);
-      if (!r.cambiato) (soloDoc[name] = soloDoc[name] || {})[nr] = prima;   // solo lo stato del collegamento: per la pagina è la stessa versione
-      return { cambiato: !!r.cambiato, project: r.project, revision: cache[name].revision, ora: ora(), scritto: r.scritto, livelli: r.livelli || [] };
+    async ripresa(name) {               // il telefono riprende l'app rimasta in sottofondo: il Drive ha una versione più nuova?
+      const x = mLeggi(name); if (!x || x.sporco || !x.id || senzaRete || !inLinea() || !(token && Date.now() < scade - 60000)) return { cambiato: false };
+      const rv = revDi(await g('GET', `${D}/${x.id}?fields=appProperties,version`));
+      return { cambiato: !!x.fuso || rv !== x.base };
+    },
+    async docSync(name) {               // Texteract → Doc, e basta: il testo aperto non cambia mai (RAV, 28/12)
+      const c = await giroDoc(name, 'giro'); if (c.esce) return c.esce;
+      const r = c.r;
+      if (r.sostituiti && r.sostituiti.length) await copia(name, 'versione del Doc sostituita', r.sostituiti);
+      if (r.stato) metti(name, { ...cache[name].dati, gdocs: r.stato });   // solo lo stato del collegamento, sul testo com'è adesso
+      return { ora: ora(), scritto: r.scritto, livelli: r.livelli || [], bloccati: r.bloccati || [] };
+    },
+    async docApri(name) {               // Doc → Texteract, una volta sola all'apertura: propone, decide la pagina
+      const c = await giroDoc(name, 'apri'); if (c.esce) return c.esce;
+      if (c.r.project) await copia(name, "prima dell'aggiornamento dal Doc", c.dati);
+      return { project: c.r.project || null };
     },
     // link incollato (RAV, 21/12: «permetti di aprire google docs da link copiato»). Con drive.file Texteract apre
     // un Doc solo se è suo o se è stato scelto nel selettore: se il Doc non è ancora autorizzato, il selettore si apre
@@ -608,6 +660,8 @@
       return { ok: true, file: name + '.docx', drive: null };
     },
     async docSync() { return { collegato: false }; },
+    async docApri() { return { collegato: false }; },
+    async ripresa() { return { cambiato: false }; },
     docCollega: soloGoogle, docScollega: soloGoogle, scegliDoc: soloGoogle, accessoDoc: soloGoogle, apriDaLink: soloGoogle, importa: soloGoogle, salvaComeDoc: soloGoogle
   };
 

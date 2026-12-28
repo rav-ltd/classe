@@ -130,71 +130,27 @@ def salvaComeDoc(token, proj_json, titolo, cartella):
     return json.dumps({'stato': st, 'uguale': uguale, 'voci': len(voci), 'attese': len(locale)}, ensure_ascii=False)
 
 
-def giro(token, st_json, proj_json, scelte_json):
-    """Come api_docSync, senza file: riceve stato e progetto, restituisce il risultato e lo stato nuovo."""
+def _giro(token, st_json, proj_json, fai):
     TOKEN['t'] = token
-    st, proj_loc = json.loads(st_json), json.loads(proj_json)
-    scelte = json.loads(scelte_json) if scelte_json else None
-    locale = gdocs.voci_da_progetto(proj_loc)
-    t_loc, t_base = ' '.join(str(proj_loc.get('titolo') or '').split()), st.get('titolo', '')
-    a_loc = proj_loc.get('abstract') or ''
-    p_loc = gdocs.norma_appunti(proj_loc.get('appunti'))
     try:
-        fermo = 'titolo' in st and t_loc == t_base and st.get('abstract') == a_loc and st.get('appunti') == p_loc and 'inizi' in st and not st.get('vuote_chiavi') and st.get('livelli_ok', True) and not st.get('verifica') and \
-            [(v['level'], v['title'], v['text']) for v in locale] == [(v['level'], v['title'], v['text']) for v in st['base']]
-        if fermo and not scelte and st.get('versione') and API.versione(st['docId']) == st['versione']:
-            return json.dumps({'cambiato': False, 'scritto': 0})
-        res = gdocs.sincronizza(API, st['docId'], st['base'], locale, scelte or {}, (t_base, t_loc), (st.get('abstract'), a_loc),
-                                (st.get('appunti'), p_loc), (st.get('vuote_chiavi'), st.get('vuote_rev')),
-                                rifai_elenco=st.get('tentativi_livelli', 0) < 3)
-        ver_doc = API.versione(st['docId'])
+        return json.dumps(fai(json.loads(st_json), json.loads(proj_json)), ensure_ascii=False)
     except OSError as e:
         return json.dumps({'offline': True, 'motivo': str(e)[:200]})
     except RuntimeError as e:
         return json.dumps({'errore': str(e)[:300]})
-    if res['conflitti']:
-        return json.dumps({'conflitti': res['conflitti']}, ensure_ascii=False)
-    scartate = None
-    if res.get('risolti'):
-        scartate = [{'sezione': c['doc']['title'], 'tenuta': c['scelta'],
-                     'scartata': c['doc'] if c['scelta'] == 'locale' else c['locale']} for c in res['risolti']]
-    if res.get('appunti_scartati'):
-        scartate = (scartate or []) + [{'appunti scartati': res['appunti_scartati']}]
-    voci = res['voci']
-    p_res = res.get('appunti', p_loc)
-    i_loc = proj_loc.get('inizi') or [1, 1, 1, 1]
-    i_res = res.get('inizi', i_loc) if res.get('inizi', i_loc) != st.get('inizi', i_loc) else i_loc   # inizi a tre (22/12)
-    # come sul Mac: le sezioni si riscrivono dal Doc solo se il Doc è cambiato davvero (RAV, 22/12)
-    dal_doc = res.get('doc_cambiato', True) and \
-        [(v['level'], v['title'], v['text']) for v in voci] != [(v['level'], v['title'], v['text']) for v in locale]
-    uguali = res['titolo'] == t_loc and res.get('abstract', '') == a_loc and p_res == p_loc and i_res == i_loc and \
-        not dal_doc
-    project = None
-    if not uguali:
-        if dal_doc:
-            scartate = (scartate or []) + [{"prima dell'aggiornamento dal Doc": proj_loc}]
-            project = gdocs.progetto_da_voci(voci)
-        else:
-            project = {k: v for k, v in proj_loc.items()}
-        project['titolo'] = res['titolo']; project['inizi'] = i_res
-        project['abstract'] = res.get('abstract', '')
-        gdocs.porta_colori(proj_loc, project)
-        for k in ('lingua', 'obiettivo', 'appunti'):          # il Doc non le conosce: restano quelle del testo
-            if proj_loc.get(k):
-                project[k] = proj_loc[k]
-        if p_res != p_loc:                                   # gli appunti invece vengono dalla scheda «Appunti»
-            project['appunti'] = p_res
-    st['base'] = _solo_voci(voci); st['ora'] = datetime.now().isoformat(timespec='seconds'); st['versione'] = ver_doc
-    st['vuote_chiavi'], st['vuote_rev'] = (res.get('vuote') or (None, None))
-    st['livelli_ok'] = res.get('livelli_ok', True)   # livelli del Doc da rifare al giro dopo; al terzo tentativo fallito si smette e si avvisa
-    st['tentativi_livelli'] = 0 if st['livelli_ok'] else st.get('tentativi_livelli', 0) + 1
-    st['verifica'] = bool(res.get('scritto'))   # dopo un giro che ha scritto, il giro dopo rilegge tutto il Doc (Docs rifà l'elenco da sé)
-    st['titolo'] = res['titolo']; st['inizi'] = res.get('inizi', [1, 1, 1, 1]); st['abstract'] = res.get('abstract', '')
-    if 'appunti' in res:
-        st['appunti'] = res['appunti']
-    return json.dumps({'cambiato': project is not None, 'project': project, 'stato': st, 'scartate': scartate,
-                       'livelli': res.get('livelli_diversi') or [],
-                       'scritto': res['scritto']}, ensure_ascii=False)
+
+
+def giro(token, st_json, proj_json):
+    """Come api_docSync, senza file: Texteract → Doc e basta. Restituisce lo stato nuovo e ciò che nel Doc è stato sostituito."""
+    def fai(st, proj):
+        nuovo, esito = gdocs.manda(API, st, proj)
+        return dict(esito, stato=nuovo)
+    return _giro(token, st_json, proj_json, fai)
+
+
+def apri(token, st_json, proj_json):
+    """Come api_docApri: il testo con le novità del Doc, o None."""
+    return _giro(token, st_json, proj_json, lambda st, proj: {'project': gdocs.novita(API, st, proj)})
 
 
 def esporta(token, proj_json, titolo, formato):
