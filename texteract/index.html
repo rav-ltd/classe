@@ -385,6 +385,9 @@ svg.lucc{margin-left:4px;vertical-align:-1px;color:var(--accent)}
 .mirror .pg.pgl{height:calc(1.65em + 2px)}
 .mirror .ph::before{content:attr(data-ph);color:var(--faint)}
 .mirror.tratvis .trat{display:inline;color:#7a7a74}
+.togliv{display:none;position:absolute;left:3.1em;top:0;height:100%;z-index:4;padding:0 8px}
+.btext:placeholder-shown~.togliv{display:block}
+.togliv:hover{color:var(--accent)}
 .vcar{position:absolute;width:1.6px;background:#f2efe6;pointer-events:none;z-index:3;animation:vblink 1.06s steps(1) infinite}
 @keyframes vblink{50%{opacity:0}}
 .vsel{position:absolute;background:rgba(217,164,65,.38);pointer-events:none;z-index:1}
@@ -413,7 +416,7 @@ textarea.stitle{resize:none;overflow:hidden;line-height:1.3;padding:0;flex:1 1 2
 </head>
 <body>
 <div id="texsplash"></div>
-<script src="config.js?v=85ab671704"></script><script>window.TEX_WEB_V="85ab671704";</script><script src="texweb.js?v=85ab671704"></script>
+<script src="config.js?v=7292adecf8"></script><script>window.TEX_WEB_V="7292adecf8";</script><script src="texweb.js?v=7292adecf8"></script>
 <script>
 function texLogoHTML(){ return '<div class="texlogo"><canvas width="240" height="240"></canvas><div class="texname">texteract</div></div>'; }
 function texLogo(cv){
@@ -1021,7 +1024,7 @@ function blkHTML(b){
     `<button class="ib" data-act="plus" title="New block below">+</button>`+
     `<button class="ib" data-act="delb" title="Delete block">×</button></div>`+
     `<div class="tw"><div class="mirror" aria-hidden="true">${mirrorHTML(b)}</div>`+
-    `<textarea class="btext" data-id="${b.id}" spellcheck="true" placeholder="${notes?'one note per line, in the order of the asterisks':'text…'}">\n${esc(display(b.text))}</textarea></div></div>`;
+    `<textarea class="btext" data-id="${b.id}" spellcheck="true" placeholder="${notes?'one note per line, in the order of the asterisks':'text…'}">\n${esc(display(b.text))}</textarea>${notes || b===P.abs.blocks[0] ? '' : `<button class="ib togliv" data-act="togliv" tabindex="-1" title="Remove the empty text area">−</button>`}</div></div>`;
 }
 function secHTML(s,top){
   const e=secMap.get(s.id), shut=isShut(s,top), subs=s.sections.length;
@@ -1164,6 +1167,7 @@ branch.addEventListener('click', e=>{
   else if(a==='merge') mergeBlock(blk.dataset.id);
   else if(a==='plus') addBlock(blkMap.get(blk.dataset.id).sec.id,'text',blk.dataset.id);
   else if(a==='delb') delBlock(blk.dataset.id);
+  else if(a==='togliv'){ const x=blkMap.get(blk.dataset.id); if(!x || x.blk.text.trim()) return; pushUndo(); x.sec.blocks.splice(x.sec.blocks.indexOf(x.blk),1); reindex(); renderAll(); changed(); }
   else if(a==='addb') addBlock(act.dataset.id,'text');
   else if(a==='addn') addBlock(act.dataset.id,'notes');
   else if(a==='schev') toggleShut(act.closest('.sec').dataset.id);
@@ -2243,6 +2247,7 @@ body.tel #app{height:100%}
 html body.tel #main{grid-template-columns:minmax(0,1fr)!important;position:relative;overflow:hidden}
 body.tel #right{position:absolute!important;top:0;bottom:0;left:-200vw;width:100%;visibility:hidden}
 body.tel #left{display:flex!important;border-right:0}
+body.tel .togliv{display:none!important}   /* nella nota del telefono il testo vuoto si chiude con Done */
 body.tel #left #gtitle{position:static}   /* RAV, 28/12: «non hai bisogno di tenere il titolo del progetto fisso in alto, basta avere il menu e il resto scorre» */
 body.tel #colbtn{display:none!important}
 body.tel .absrow{font-size:17.5px;min-height:46px;display:flex;align-items:center;padding:3px 12px 3px 46px!important}
