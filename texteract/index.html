@@ -387,6 +387,15 @@ svg.lucc{margin-left:4px;vertical-align:-1px;color:var(--accent)}
 .vcar{position:absolute;width:1.6px;background:#f2efe6;pointer-events:none;z-index:3;animation:vblink 1.06s steps(1) infinite}
 @keyframes vblink{50%{opacity:0}}
 .vsel{position:absolute;background:rgba(217,164,65,.38);pointer-events:none;z-index:1}
+.vman{position:absolute;width:0;height:0;z-index:5;touch-action:none}
+.vman::before{content:"";position:absolute;top:-4px;width:40px;height:42px}
+.vman0::before{right:-10px}.vman1::before{left:-10px}
+.vman i{position:absolute;top:0;width:18px;height:18px;background:var(--accent)}
+.vman0 i{right:0;border-radius:50% 0 50% 50%}.vman1 i{left:0;border-radius:0 50% 50% 50%}
+body.vtira .vman{pointer-events:none}
+.vbar{position:absolute;z-index:6;display:flex;white-space:nowrap;background:#26241d;border:1px solid #4a4636;border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.6);touch-action:none}
+.vbar button{all:unset;font:15px var(--ui);color:#f2efe6;padding:10px 14px}
+.vbar button[hidden]{display:none}
 /* due colonne: struttura larga con i soli titoli, contenuto a destra; la colonna delle note è nascosta */
 #main{grid-template-columns:minmax(0,calc(50% - 85px)) minmax(0,1fr)!important}
 #main>*{min-width:0}
@@ -403,7 +412,7 @@ textarea.stitle{resize:none;overflow:hidden;line-height:1.3;padding:0;flex:1 1 2
 </head>
 <body>
 <div id="texsplash"></div>
-<script src="config.js?v=df87a05eab"></script><script>window.TEX_WEB_V="df87a05eab";</script><script src="texweb.js?v=df87a05eab"></script>
+<script src="config.js?v=afb71146d7"></script><script>window.TEX_WEB_V="afb71146d7";</script><script src="texweb.js?v=afb71146d7"></script>
 <script>
 function texLogoHTML(){ return '<div class="texlogo"><canvas width="240" height="240"></canvas><div class="texname">texteract</div></div>'; }
 function texLogo(cv){
@@ -1831,6 +1840,79 @@ document.addEventListener('mousemove', e=>{
   vDrag.ta.setSelectionRange(Math.min(a,o), Math.max(a,o), o<a?'backward':'forward'); vSoon(false);
 });
 document.addEventListener('mouseup', ()=>{ vDrag=null; });
+/* ---- selezione con il dito ---- */
+let vDito=false, vLunga=null, vTira=null, vVuota=false;      // vLunga: pressione in corso; vTira: maniglia trascinata; vVuota: barretta senza selezione
+function vParola(v,o){ const W=/[\p{L}\p{N}'’\u2062\u2063\u2064]/u; let a=o, z=o; while(a>0 && W.test(v[a-1])) a--; while(z<v.length && W.test(v[z])) z++; return [a,z]; }
+const vMan=[0,1].map(i=>{ const d=document.createElement('div'); d.className='vman vman'+i; d.innerHTML='<i></i>'; return d; });
+const vBar=document.createElement('div'); vBar.className='vbar';
+[['Cut','cut'],['Copy','copy'],['Paste','paste'],['All','all']].forEach(([t,k])=>{ const b=document.createElement('button'); b.type='button'; b.tabIndex=-1; b.textContent=t; b.dataset.k=k; vBar.appendChild(b); });
+function vVia(){ vMan.forEach(d=>d.remove()); vBar.remove(); }
+function vTocchi(){
+  const ta=document.activeElement, tw=vDito && ta && ta.classList && ta.classList.contains('btext') && ta.closest('.tw');
+  if(!tw){ if(!vTira && !vLunga) vVia(); return; }
+  const s=ta.selectionStart, e=ta.selectionEnd, base=tw.getBoundingClientRect(), q=[...tw.querySelectorAll('.vsel')].map(x=>x.getBoundingClientRect());
+  if(s===e || !q.length){ if(!vTira) vMan.forEach(d=>d.remove()); if(!vVuota){ vBar.remove(); return; } }
+  else { const a=q[0], z=q[q.length-1];
+    [[a.left,a.bottom],[z.right,z.bottom]].forEach(([x,y],i)=>{ const d=vMan[i]; d.style.left=(x-base.left)+'px'; d.style.top=(y-base.top)+'px'; if(d.parentNode!==tw) tw.appendChild(d); }); }
+  if(vTira || (vLunga && vLunga.su)){ vBar.remove(); return; }
+  const c=tw.querySelector('.vcar'), k=q.length?q:(c?[c.getBoundingClientRect()]:[]); if(!k.length){ vBar.remove(); return; }
+  vBar.querySelectorAll('[data-k=cut],[data-k=copy]').forEach(b=>{ b.hidden = s===e; });
+  if(vBar.parentNode!==tw) tw.appendChild(vBar);
+  const r=(document.getElementById('right')||document.documentElement).getBoundingClientRect(), h=vBar.offsetHeight, w=vBar.offsetWidth, su=k[0].top, giu=k[k.length-1].bottom;
+  let y=su-h-8; if(y<r.top+4) y=giu+30; if(y+h>r.bottom-4) y=Math.max(r.top+8, Math.min(su, r.bottom-h-8));
+  const x=Math.max(r.left+4, Math.min(r.right-w-4, (k[0].left+k[k.length-1].right)/2-w/2));
+  vBar.style.left=(x-base.left)+'px'; vBar.style.top=(y-base.top)+'px';
+}
+{ const _vd=vDraw; vDraw=function(sc){ _vd(sc); vTocchi(); }; }
+function vBordo(y){ const c=document.getElementById('right'); if(!c) return; const r=c.getBoundingClientRect(); if(y>r.bottom-36) c.scrollTop+=10; else if(y<r.top+36) c.scrollTop-=10; }
+function vPremi(){                                            // la pressione è lunga: parola sotto il dito
+  const L=vLunga; if(!L || L.su) return; clearTimeout(L.t); L.su=true; vVuota=false; vBar.remove(); document.body.classList.add('vtira');
+  const o=vOffAt(L.m,L.ta,L.x,L.y), [a,z]=vParola(L.ta.value,o); L.a=a; L.z=z; if(a===z) vVuota=true;
+  L.sel=[a,z]; L.ta.focus({preventScroll:true}); L.ta.setSelectionRange(a,z); try{ navigator.vibrate && navigator.vibrate(12); }catch(e){}
+  vDraw(false);
+}
+function vRimetti(L){                                         // Android, alla pressione lunga, toglie il fuoco alla casella: glielo si rende
+  if(!L || !L.su || !L.ta.isConnected) return; if(document.activeElement!==L.ta) L.ta.focus({preventScroll:true});
+  if(L.ta.selectionStart!==L.sel[0] || L.ta.selectionEnd!==L.sel[1]) L.ta.setSelectionRange(L.sel[0],L.sel[1]); }
+document.addEventListener('pointerdown', e=>{ vDito = e.pointerType==='touch'; if(!vDito) vVia(); }, true);
+branch.addEventListener('touchstart', e=>{
+  if(vLunga) clearTimeout(vLunga.t); vLunga=null; document.body.classList.remove('vtira'); const m=e.target.closest && e.target.closest('.mirror'); if(!m || e.touches.length!==1) return;
+  const ta=m.closest('.tw').querySelector('.btext'); if(!ta) return; vDito=true;
+  const t=e.touches[0]; vLunga={m,ta,x:t.clientX,y:t.clientY,su:false,t:setTimeout(vPremi,480)};
+}, {passive:true});
+branch.addEventListener('touchmove', e=>{
+  const L=vLunga; if(!L) return; const t=e.touches[0];
+  if(!L.su){ if(Math.hypot(t.clientX-L.x,t.clientY-L.y)>10){ clearTimeout(L.t); vLunga=null; } return; }
+  if(e.cancelable) e.preventDefault(); if(Math.hypot(t.clientX-L.x,t.clientY-L.y)<8 && !L.mosso) return; L.mosso=true;
+  vBordo(t.clientY); const o=vOffAt(L.m,L.ta,t.clientX,t.clientY); L.sel=[Math.min(L.a,o),Math.max(L.z,o)]; vRimetti(L); vVuota=false; vDraw(false);
+}, {passive:false});
+['touchend','touchcancel'].forEach(k=>branch.addEventListener(k, e=>{
+  const L=vLunga; if(!L) return; clearTimeout(L.t); if(!L.su){ vLunga=null; return; }
+  if(e.cancelable) e.preventDefault(); vRimetti(L); vLunga=null; document.body.classList.remove('vtira'); vDraw(false);     // senza preventDefault il clic simulato annullerebbe la selezione
+}, {passive:false}));
+branch.addEventListener('contextmenu', e=>{ if(!vDito || !(e.target.closest && e.target.closest('.mirror'))) return; e.preventDefault(); vPremi(); });
+document.addEventListener('focusout', e=>{ const L=vLunga; if(L && L.su && e.target===L.ta) setTimeout(()=>{ vRimetti(L); vDraw(false); },0); });
+branch.addEventListener('mousedown', ()=>{ vVuota=false; }, true);
+document.addEventListener('input', ()=>{ vVuota=false; }, true);
+vMan.forEach((d,i)=>{
+  d.addEventListener('touchstart', e=>{ e.preventDefault(); e.stopPropagation(); const ta=document.activeElement, tw=d.closest('.tw'), m=tw && tw.querySelector('.mirror');
+    if(!m || !ta || !ta.classList.contains('btext')) return; const t=e.touches[0], r=d.getBoundingClientRect(), lh=parseFloat(getComputedStyle(m).fontSize);
+    vTira={ta,m,dx:t.clientX-r.left,dy:t.clientY-r.top+lh*.7}; document.body.classList.add('vtira'); vDraw(false); }, {passive:false});
+  d.addEventListener('touchmove', e=>{ if(!vTira) return; e.preventDefault(); e.stopPropagation(); const t=e.touches[0], T=vTira, s=T.ta.selectionStart, z=T.ta.selectionEnd;
+    vBordo(t.clientY); const o=vOffAt(T.m,T.ta,t.clientX-T.dx,t.clientY-T.dy);
+    if(i===0) T.ta.setSelectionRange(Math.min(o,z-1),z,'backward'); else T.ta.setSelectionRange(s,Math.max(o,s+1),'forward'); vDraw(false); }, {passive:false});
+  ['touchend','touchcancel'].forEach(k=>d.addEventListener(k, e=>{ if(e.cancelable) e.preventDefault(); e.stopPropagation(); vTira=null; document.body.classList.remove('vtira'); vDraw(false); }, {passive:false}));
+});
+vBar.addEventListener('touchstart', e=>{ e.preventDefault(); e.stopPropagation(); }, {passive:false});     // il fuoco e la selezione restano nella casella
+vBar.addEventListener('mousedown', e=>e.preventDefault());
+vBar.addEventListener('touchend', async e=>{
+  e.preventDefault(); e.stopPropagation(); const b=e.target.closest('button'), ta=document.activeElement; if(!b || !ta || !ta.classList.contains('btext')) return; const k=b.dataset.k;
+  if(k==='all'){ vVuota=false; ta.setSelectionRange(0,ta.value.length); vDraw(false); return; }
+  if(k==='cut'){ if(document.execCommand('copy')) document.execCommand('delete'); vDraw(false); return; }     // «cut» no: il gestore qui sotto cancella con un execCommand annidato, che il browser vieta
+  if(k==='copy'){ document.execCommand('copy'); vVuota=false; ta.setSelectionRange(ta.selectionEnd,ta.selectionEnd); vDraw(false); return; }
+  let t=''; try{ t=await navigator.clipboard.readText(); }catch(x){ toast('Paste from the keyboard: the browser did not allow reading the clipboard.'); return; }
+  if(!t) return; vVuota=false; if(document.activeElement!==ta) ta.focus({preventScroll:true}); document.execCommand('insertText',false,t); vDraw(false);
+}, {passive:false});
 /* copiare e tagliare danno il testo del file (con _ ** == e i trattini degli elenchi), senza i caratteri invisibili */
 ['copy','cut'].forEach(ev=>document.addEventListener(ev, e=>{
   const ta=e.target; if(!ta || !ta.classList || !ta.classList.contains('btext') || ta.selectionStart===ta.selectionEnd) return;
