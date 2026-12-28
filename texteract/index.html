@@ -385,6 +385,8 @@ svg.lucc{margin-left:4px;vertical-align:-1px;color:var(--accent)}
 .mirror .pg.pgl{height:calc(1.65em + 2px)}
 .mirror .ph::before{content:attr(data-ph);color:var(--faint)}
 .mirror.tratvis .trat{display:inline;color:#7a7a74}
+.trow.copre:hover::after{width:122px!important}
+.trow.copre:hover .add{position:relative;z-index:3;transform:translate(var(--pdx,0),var(--pdy,0))}
 .togliv{display:none;position:absolute;left:3.1em;top:0;height:100%;z-index:4;padding:0 8px}
 .btext:placeholder-shown~.togliv{display:block}
 .togliv:hover{color:var(--accent)}
@@ -416,7 +418,7 @@ textarea.stitle{resize:none;overflow:hidden;line-height:1.3;padding:0;flex:1 1 2
 </head>
 <body>
 <div id="texsplash"></div>
-<script src="config.js?v=a2a1eb4576"></script><script>window.TEX_WEB_V="a2a1eb4576";</script><script src="texweb.js?v=a2a1eb4576"></script>
+<script src="config.js?v=b2585e7573"></script><script>window.TEX_WEB_V="b2585e7573";</script><script src="texweb.js?v=b2585e7573"></script>
 <script>
 function texLogoHTML(){ return '<div class="texlogo"><canvas width="240" height="240"></canvas><div class="texname">texteract</div></div>'; }
 function texLogo(cv){
@@ -1667,6 +1669,13 @@ function segniDopo(old,neu,car,tipo){
 }
 /*FINE SEGNI*/
 function labOf(id){ const p=pathOf(id); return p.split('.').length>3 ? '•' : p; }
+document.addEventListener('mouseover', e=>{
+  const r=e.target.closest && e.target.closest('#tree .trow'); if(!r || r.contains(e.relatedTarget)) return;
+  r.classList.remove('copre'); const a=r.querySelector('.add'); if(!a || document.body.classList.contains('tel')) return;
+  const R=r.getBoundingClientRect(), A=a.getBoundingClientRect(), p=r.querySelector('.mv.co').getBoundingClientRect();
+  if(!A.width || A.right < R.right-108) return;
+  r.style.setProperty('--pdx',(R.right-92-A.right)+'px'); r.style.setProperty('--pdy',(p.top+p.height/2-A.top-A.height/2)+'px'); r.classList.add('copre');
+});
 function ttHTML(title){
   const B='<button class="add" data-act="addhere" title="New section below this one" tabindex="-1">+</button>';
   if(!title) return '<span class="nw"><i>untitled</i>'+B+'</span>';
