@@ -154,11 +154,11 @@ class Doc:
             self.body.append(self.para(l, 'Lista' if lista else 'Normal'))
 
 
-TRATTINO = re.compile(r'^[ \t]*[—–-][ \t]*$', re.M)
+TRATTINO = re.compile(r'^[ \t]*[—–-]{1,3}[ \t]*$', re.M)
 
 
 def senza_biblio(testo):
-    """Il testo fino alla prima riga che contiene soltanto un trattino: dopo c'è la bibliografia, che l'export lascia fuori
+    """Il testo fino alla prima riga che contiene soltanto un trattino (—, –, - o anche -- e ---): dopo c'è la bibliografia, che l'export lascia fuori
     (RAV, 20/12: «trasformando le sezioni (originariamente in nota) in parti di testo senza fare figurare le parti dopo il
     trattino»)."""
     m = TRATTINO.search(testo or '')
