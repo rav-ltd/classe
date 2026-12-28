@@ -412,7 +412,7 @@ textarea.stitle{resize:none;overflow:hidden;line-height:1.3;padding:0;flex:1 1 2
 </head>
 <body>
 <div id="texsplash"></div>
-<script src="config.js?v=afb71146d7"></script><script>window.TEX_WEB_V="afb71146d7";</script><script src="texweb.js?v=afb71146d7"></script>
+<script src="config.js?v=d5f1b51d87"></script><script>window.TEX_WEB_V="d5f1b51d87";</script><script src="texweb.js?v=d5f1b51d87"></script>
 <script>
 function texLogoHTML(){ return '<div class="texlogo"><canvas width="240" height="240"></canvas><div class="texname">texteract</div></div>'; }
 function texLogo(cv){
@@ -1859,7 +1859,9 @@ function vTocchi(){
   vBar.querySelectorAll('[data-k=cut],[data-k=copy]').forEach(b=>{ b.hidden = s===e; });
   if(vBar.parentNode!==tw) tw.appendChild(vBar);
   const r=(document.getElementById('right')||document.documentElement).getBoundingClientRect(), h=vBar.offsetHeight, w=vBar.offsetWidth, su=k[0].top, giu=k[k.length-1].bottom;
-  let y=su-h-8; if(y<r.top+4) y=giu+30; if(y+h>r.bottom-4) y=Math.max(r.top+8, Math.min(su, r.bottom-h-8));
+  let y=su-h-8;                                              // sopra la selezione; se non c'è posto, in fondo alla parte visibile, lontano
+  if(y<r.top+4) y=Math.max(r.top+8, r.bottom-h-10);           // dal testo da toccare (Pixel, 28/12: subito sotto, un tocco sul paragrafo dopo ha premuto Cut)
+  else if(y+h>r.bottom-4) y=Math.max(r.top+8, r.bottom-h-10);
   const x=Math.max(r.left+4, Math.min(r.right-w-4, (k[0].left+k[k.length-1].right)/2-w/2));
   vBar.style.left=(x-base.left)+'px'; vBar.style.top=(y-base.top)+'px';
 }
@@ -1903,10 +1905,15 @@ vMan.forEach((d,i)=>{
     if(i===0) T.ta.setSelectionRange(Math.min(o,z-1),z,'backward'); else T.ta.setSelectionRange(s,Math.max(o,s+1),'forward'); vDraw(false); }, {passive:false});
   ['touchend','touchcancel'].forEach(k=>d.addEventListener(k, e=>{ if(e.cancelable) e.preventDefault(); e.stopPropagation(); vTira=null; document.body.classList.remove('vtira'); vDraw(false); }, {passive:false}));
 });
-vBar.addEventListener('touchstart', e=>{ e.preventDefault(); e.stopPropagation(); }, {passive:false});     // il fuoco e la selezione restano nella casella
+let vTap=null;                                                // vale solo un tocco breve e fermo, col dito davvero sul pulsante: Chrome sposta sul pulsante i tocchi vicini
+document.getElementById('right') && document.getElementById('right').addEventListener('scroll', ()=>{ if(vBar.parentNode && !vTira && !vLunga) vTocchi(); }, {passive:true});
+vBar.addEventListener('touchmove', e=>{ if(e.cancelable) e.preventDefault(); const t=e.touches[0]; if(vTap && Math.hypot(t.clientX-vTap.x,t.clientY-vTap.y)>10) vTap=null; }, {passive:false});
+vBar.addEventListener('touchcancel', ()=>{ vTap=null; });
+vBar.addEventListener('touchstart', e=>{ e.preventDefault(); e.stopPropagation(); vTap=null; const b=e.target.closest('button'), t=e.touches[0]; if(!b || e.touches.length!==1) return;
+  const q=b.getBoundingClientRect(); if(t.clientX>=q.left && t.clientX<=q.right && t.clientY>=q.top && t.clientY<=q.bottom) vTap={b,x:t.clientX,y:t.clientY,t:Date.now()}; }, {passive:false});     // il fuoco e la selezione restano nella casella
 vBar.addEventListener('mousedown', e=>e.preventDefault());
 vBar.addEventListener('touchend', async e=>{
-  e.preventDefault(); e.stopPropagation(); const b=e.target.closest('button'), ta=document.activeElement; if(!b || !ta || !ta.classList.contains('btext')) return; const k=b.dataset.k;
+  e.preventDefault(); e.stopPropagation(); const T=vTap; vTap=null; const b=T && Date.now()-T.t<450 ? T.b : null, ta=document.activeElement; if(!b || !ta || !ta.classList.contains('btext')) return; const k=b.dataset.k;
   if(k==='all'){ vVuota=false; ta.setSelectionRange(0,ta.value.length); vDraw(false); return; }
   if(k==='cut'){ if(document.execCommand('copy')) document.execCommand('delete'); vDraw(false); return; }     // «cut» no: il gestore qui sotto cancella con un execCommand annidato, che il browser vieta
   if(k==='copy'){ document.execCommand('copy'); vVuota=false; ta.setSelectionRange(ta.selectionEnd,ta.selectionEnd); vDraw(false); return; }
