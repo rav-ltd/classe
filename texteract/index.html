@@ -418,7 +418,7 @@ textarea.stitle{resize:none;overflow:hidden;line-height:1.3;padding:0;flex:1 1 2
 </head>
 <body>
 <div id="texsplash"></div>
-<script src="config.js?v=b2585e7573"></script><script>window.TEX_WEB_V="b2585e7573";</script><script src="texweb.js?v=b2585e7573"></script>
+<script src="config.js?v=fb7cdac381"></script><script>window.TEX_WEB_V="fb7cdac381";</script><script src="texweb.js?v=fb7cdac381"></script>
 <script>
 function texLogoHTML(){ return '<div class="texlogo"><canvas width="240" height="240"></canvas><div class="texname">texteract</div></div>'; }
 function texLogo(cv){
@@ -1014,7 +1014,7 @@ function aiSlot(b){
     : `<button class="btn aigen" data-act="aigen" title="Genera il testo con l’IA, dal titolo e dal punto esatto nella sequenza (le dà anche i blocchi già scritti in questa sezione)">✦ genera</button>`;
 }
 function blkHTML(b){
-  const notes=b.kind==='notes';
+  const notes=b.kind==='notes'; if(!notes && soloVuoto(b.text)) b.text='';
   return `<div class="blk${b.collapsed?' col':''}${notes?' notes':''}${!notes && !b.title.trim() && !b.collapsed?' notitle':''}" data-id="${b.id}">`+
     `<div class="bh"><span class="grip" data-drag="block" data-id="${b.id}" title="Trascina">⠿</span>`+
     `<button class="chev" data-act="chev" title="Comprimi / espandi">${b.collapsed?'▸':'▾'}</button>`+
@@ -1123,6 +1123,7 @@ branch.addEventListener('input', e=>{
     const b=blkMap.get(t.dataset.id); if(!b) return;
     const blk=b.blk, was=!blk.text.trim();
     if(blk.kind==='text'){ const g=segniDopo(display(blk.text),t.value,t.selectionStart,e.inputType); if(g && g.v!==t.value){ t.value=g.v; t.setSelectionRange(g.c,g.c); } }
+    if(blk.kind==='text' && /^delete/.test(e.inputType||'') && soloVuoto(undisplay(t.value))) t.value='';
     const V=undisplay(t.value);
     if(blk.kind==='text'){ blk.ai=adjustAI(blk.ai,blk.text,V,t.selectionStart); adjustNotes(blk,blk.text,V,t.selectionStart); }
     blk.text=V; { const D=display(V); if(D!==t.value){ const a=t.selectionStart, z=t.selectionEnd; t.value=D; t.setSelectionRange(a,z); } } renderMirror(blk.id); autosize(t); refreshNotes(); requestAnimationFrame(refreshCounts);
@@ -1667,6 +1668,7 @@ function segniDopo(old,neu,car,tipo){
   if(!mid) for(let g=true;g;){ g=false; for(const M of ['\u2062\u2062','\u2064\u2064','\u2063']) if(L.endsWith(M) && R.startsWith(M)){ L=L.slice(0,-M.length); R=R.slice(M.length); g=true; } }   // coppia rimasta vuota
   return {v:L+mid+R, c:(L+mid).length};
 }
+const soloVuoto=t=>!!t && !display(t).replace(/[\u2062\u2063\u2064]/g,'').trim();
 /*FINE SEGNI*/
 function labOf(id){ const p=pathOf(id); return p.split('.').length>3 ? '•' : p; }
 document.addEventListener('mouseover', e=>{
