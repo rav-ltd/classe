@@ -119,14 +119,14 @@
       <h1>Texteract</h1>
       <p class="tw-sub">A writing desk for long texts: an outline on the left, the text of each section on the right, and a live bridge with Google Docs.</p>
       <ul>
-        <li>Your texts are Google Docs, or files in a <b>Texteract</b> folder of your Google Drive.</li>
+        <li>Your texts are Google Docs in your own Drive: open one, create one, switch between them.</li>
         <li>Texteract only sees the files it creates and the Google Docs you choose: nothing else in your Drive.</li>
-        <li>Link a Doc whose titles are a numbered list and whose section texts are footnotes: Texteract and the Doc stay the same.</li>
+        <li>In the Doc the titles are a numbered list and the text of each section is its footnote.</li>
         <li>Export to PDF or DOCX; autocorrect for French, Italian and English accents.</li>
       </ul>
       <button class="tw-go">${gia ? 'Continue with Google' : 'Sign in with Google'}</button>
       <div><button class="tw-loc">Try without Google</button></div>
-      <p class="tw-small tw-locinfo">Without Google your texts stay in this browser: you can download them as a file, open them again later, and export them to DOCX.</p>
+      <p class="tw-small tw-locinfo">Without Google your texts stay in this browser: you can download a copy, open it again later, and export to DOCX.</p>
       ${errMsg ? `<p class="tw-err">${errMsg}</p>` : ''}
       <p class="tw-small">Made by Raffaele Alberto Ventura with Claude · <a href="privacy/">Privacy</a></p></div>`);
     try { if (typeof texLogo === 'function') texLogo(v.querySelector('canvas')); } catch (e) { }
@@ -499,15 +499,14 @@
 
   /* ---------------- Picker ---------------- */
   let pickerPronto = null;
-  function picker(tipo, fileId) {
+  function picker(fileId) {
     if (!pickerPronto) pickerPronto = caricaScript('https://apis.google.com/js/api.js').then(() => new Promise(ok => gapi.load('picker', ok)));
     return pickerPronto.then(() => tok()).then(t => new Promise(ok => {
       const P = google.picker;
       const vista = fileId ? new P.DocsView(P.ViewId.DOCS).setFileIds(fileId).setMode(P.DocsViewMode.LIST)
-        : tipo === 'doc' ? new P.DocsView(P.ViewId.DOCUMENTS).setMode(P.DocsViewMode.LIST)
-        : new P.DocsView(P.ViewId.DOCS).setMimeTypes('application/json').setMode(P.DocsViewMode.LIST);
+        : new P.DocsView(P.ViewId.DOCUMENTS).setMode(P.DocsViewMode.LIST);
       new P.PickerBuilder().addView(vista).setOAuthToken(t).setDeveloperKey(C.apiKey).setAppId(C.appId)
-        .setTitle(fileId ? 'Allow Texteract to open this Doc: select it and click Select' : tipo === 'doc' ? 'Choose the Google Doc to link' : 'Choose a Texteract file (.json)')
+        .setTitle(fileId ? 'Allow Texteract to open this Doc: select it and click Select' : 'Choose a Google Doc')
         .setCallback(d => { if (d.action === P.Action.PICKED) ok(d.docs[0]); else if (d.action === P.Action.CANCEL) ok(null); })
         .build().setVisible(true);
     }));
@@ -552,17 +551,17 @@
         for (const f of j) {
           const d = mappa[f.id]; if (d && gia.has(d)) continue;      // già passato al solo Doc
           if (d) try { f.title = (await metaDoc(d)).name; } catch (e) { }
-          l.push(f);
+          l.push({ ...f, doc: !!d });
         }
-        l = docs.map(d => ({ name: 'doc:' + d.id, title: d.name, mtime: d.modifiedTime })).concat(l).sort((a, b) => String(b.mtime).localeCompare(String(a.mtime)));
+        l = docs.map(d => ({ name: 'doc:' + d.id, title: d.name, mtime: d.modifiedTime, doc: true })).concat(l).sort((a, b) => String(b.mtime).localeCompare(String(a.mtime)));
       } catch (e) { if (!/offline/.test(e.message)) throw e; }
       const visti = new Set(l.map(f => f.name));
       for (const m of mNomi()) if (!visti.has(m)) {          // testi solo su questo dispositivo (senza rete, o non ancora inviati)
         const x = mLeggi(m) || {}; const d = x.dati || {};
         if (inRete && dDoc(m) && !x.sporco) continue;         // Doc tolto dal Drive o non più collegato
-        l.push({ name: m, title: (d.gdocs && d.gdocs.titoloDoc) || d.title || m, mtime: d.salvato ? d.salvato + 'Z' : '' });
+        l.push({ name: m, title: (d.gdocs && d.gdocs.titoloDoc) || d.title || m, doc: dDoc(m) || collegato(d), mtime: d.salvato ? d.salvato + 'Z' : '' });
       }
-      return l.filter(f => tutti ? n.has(f.name) : !n.has(f.name)).map(f => ({ name: f.name, title: f.title, mtime: f.mtime ? dataBreve(f.mtime) : '' }));
+      return l.filter(f => tutti ? n.has(f.name) : !n.has(f.name)).map(f => ({ name: f.name, title: f.title, doc: !!f.doc, mtime: f.mtime ? dataBreve(f.mtime) : '' }));
     },
     async nascondi(name, togli = true) { const n = nascosti(); togli ? n.add(name) : n.delete(name); localStorage.setItem(LS('nascosti'), JSON.stringify([...n])); return true; },
     async create(title) {
@@ -637,28 +636,6 @@
       scarica(b, nomeFile, formato === 'pdf' ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
       return { ok: true, file: nomeFile, drive: null };
     },
-    async docCollega(name, docId) {     // il testo prende il contenuto del Doc e da qui vive lì; quello di prima va in Copie
-      const c = await datiAttuali(name), id = c.id || (dDoc(name) ? null : await idDi(name)); await codaScritture;
-      await copia(name, 'prima del collegamento al Doc', c.dati);
-      const n = await prendi(docId), x = mLeggi(n), v = c.dati.project || {};
-      let agg = false;
-      for (const k of ['lingua', 'obiettivo', 'appunti']) if (v[k] && !(k in x.dati.project)) { x.dati.project[k] = v[k]; agg = true; }
-      if (agg) { mScrivi(n, x); cache[n] = { id: null, dati: x.dati, revision: x.rev }; metti(n, x.dati); }
-      await segnaDoc(docId, true);
-      if (id) await g('PATCH', `${D}/${id}?addParents=${await cartCopie()}&removeParents=${await cart()}&fields=id`, {});
-      if (name !== n) { localStorage.removeItem(MK(name)); delete cache[name]; alias(name, n); }
-      return API.load(n);
-    },
-    async docScollega(name) {           // il testo torna un file .json; il Doc resta nel Drive
-      const c = await datiAttuali(name);
-      if (!c.dati.gdocs) return { ok: true };
-      const d = { ...c.dati }; delete d.gdocs;
-      const nuovo = (await API.create(d.title)).name;
-      metti(nuovo, d); await manda();
-      if (dDoc(name)) { try { await segnaDoc(idD(name), false); } catch (e) { } }
-      localStorage.removeItem(MK(name)); delete cache[name]; alias(name, nuovo);
-      return { ok: true };
-    },
     async ripresa(name) {               // il telefono riprende l'app rimasta in sottofondo: il Drive ha una versione più nuova?
       if (dDoc(name)) return { cambiato: false };       // ci pensa docApri
       const x = mLeggi(name); if (!x || x.sporco || !x.id || senzaRete || !inLinea() || !(token && Date.now() < scade - 60000)) return { cambiato: false };
@@ -708,7 +685,7 @@
       const prova = () => g('GET', `${D}/${id}?fields=id,name,mimeType`);
       let f; try { f = await prova(); } catch (e) {
         if (/offline/.test(e.message)) throw e;
-        const p = await picker('doc', id);
+        const p = await picker(id);
         if (!p) return null;
         if (p.id !== id) throw new Error('A different file was selected.');
         f = await prova();
@@ -717,6 +694,7 @@
       return { id, name: f.name };
     },
     async apriDaLink(link) {             // un Google Doc: si apre così com'è, senza un file accanto
+      if (!String(link || '').trim()) { const f = await picker(); if (!f) return null; link = f.id; }      // campo vuoto: il selettore di Google
       const a = await API.accessoDoc(link); if (!a) return null;
       const n = 'doc:' + a.id;
       if (!mLeggi(n)) await prendi(a.id);
@@ -738,17 +716,6 @@
       if (id) await g('PATCH', `${D}/${id}?addParents=${await cartCopie()}&removeParents=${await cart()}&fields=id`, {});
       localStorage.removeItem(MK(name)); delete cache[name]; alias(name, n); await manda();
       return { url: r.stato.url, uguale: r.uguale };
-    },
-    async scegliDoc() { const f = await picker('doc'); return f ? f.id : null; },
-    async importa() {                     // un .json di Texteract scelto nel Drive (per esempio dalla cartella del Mac) diventa un testo qui
-      const f = await picker('json'); if (!f) return null;
-      const testo = await g('GET', `${D}/${f.id}?alt=media`, undefined, { testo: true });
-      let dati; try { dati = JSON.parse(testo); } catch (e) { throw new Error('This file is not a Texteract text.'); }
-      if (!dati || !dati.project) throw new Error('This file is not a Texteract text.');
-      const nome = (await API.create(dati.title || f.name.replace(/\.json$/, ''))).name;
-      delete dati.gdocs;
-      metti(nome, dati);
-      return nome;
     },
     async esci() {
       try { if (token) google.accounts.oauth2.revoke(token, () => { }); } catch (e) { }
@@ -814,7 +781,7 @@
     async docPreso() { return true; },
     async accedi() { return true; },
     async ripresa() { return { cambiato: false }; },
-    docCollega: soloGoogle, docScollega: soloGoogle, scegliDoc: soloGoogle, accessoDoc: soloGoogle, apriDaLink: soloGoogle, importa: soloGoogle, salvaComeDoc: soloGoogle
+    accessoDoc: soloGoogle, apriDaLink: soloGoogle, salvaComeDoc: soloGoogle
   };
 
   /* ---------------- file su questo computer (tutti e due i modi) ---------------- */
