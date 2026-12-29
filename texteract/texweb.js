@@ -119,7 +119,7 @@
       <h1>Texteract</h1>
       <p class="tw-sub">A writing desk for long texts: an outline on the left, the text of each section on the right, and a live bridge with Google Docs.</p>
       <ul>
-        <li>Your texts are files in a <b>Texteract</b> folder of your Google Drive.</li>
+        <li>Your texts are Google Docs, or files in a <b>Texteract</b> folder of your Google Drive.</li>
         <li>Texteract only sees the files it creates and the Google Docs you choose: nothing else in your Drive.</li>
         <li>Link a Doc whose titles are a numbered list and whose section texts are footnotes: Texteract and the Doc stay the same.</li>
         <li>Export to PDF or DOCX; autocorrect for French, Italian and English accents.</li>
@@ -207,6 +207,7 @@
   }
   async function copia(name, etichetta, dati) {
     try {
+      name = etich(name);
       const d = new Date(), p = n => String(n).padStart(2, '0');
       const nome = `${name} ${etichetta} ${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.json`;
       const meta = { name: nome, mimeType: 'application/json', parents: [await cartCopie()] };
@@ -304,6 +305,12 @@
   }
   function metti(name, dati) {        // ogni scrittura passa da qui: copia locale, poi coda
     const x = mLeggi(name) || {}, rev = nuovoRev();
+    if (dDoc(name)) {                 // il testo vive nel Google Doc: qui la copia per lavorare, e il giro la manda
+      if (x.rev && cache[name] && cache[name].revision && x.rev !== cache[name].revision && !stessiDati(x.dati, dati)) copia(name, "versione di un'altra scheda", x.dati);
+      mScrivi(name, { ...x, dati, rev, sporco: true }); cache[name] = { id: null, dati, revision: rev };
+      clearTimeout(tManda); tManda = setTimeout(manda, 2500);
+      return rev;
+    }
     const id = x.id || (cache[name] && cache[name].id) || null;
     // un'altra scheda dello stesso browser ha scritto nel frattempo: vale questa, l'altra versione resta in Copie
     if (x.rev && cache[name] && cache[name].revision && x.rev !== cache[name].revision && !stessiDati(x.dati, dati)) copia(name, "versione di un'altra scheda", x.dati);
@@ -314,6 +321,104 @@
     clearTimeout(tManda); tManda = setTimeout(manda, 2500);
     return rev;
   }
+  /* ---------------- il Google Doc è l'unico testo (RAV, 29/12: «Sì, solo il Doc») ----------------
+     Un testo collegato a un Doc non ha più un .json nel Drive: si chiama «doc:<id>», ha per titolo il nome del Google Doc e
+     il browser ne tiene solo la copia per lavorare senza rete (texweb.ofl.doc:<id>: {dati, rev, sporco, extra, idExtra}).
+     Ciò che cambia qui va nel Doc con il giro; ciò che cambia nel Doc, da qualunque dispositivo, arriva all'apertura con il
+     confronto a tre sulla base di questo dispositivo (dati.gdocs). Colori, lingua, obiettivo, blocchi con note e sezioni
+     senza titolo, che il Doc non sa tenere, stanno in un piccolo file «Texteract/Extra/<id>.json». I Doc di Texteract si
+     riconoscono dalla proprietà texteract=1. I testi non collegati restano file .json. */
+  const dDoc = n => String(n).startsWith('doc:'), idD = n => String(n).slice(4), collegato = d => !!(d && d.gdocs && d.gdocs.docId);
+  const conToken = () => inLinea() && !senzaRete && !!token && Date.now() < scade - 60000;
+  const leggiJ = (k, v) => { try { return JSON.parse(localStorage.getItem(LS(k)) || 'null') || v; } catch (e) { return v; } };
+  const scriviJ = (k, v) => localStorage.setItem(LS(k), JSON.stringify(v));
+  const vero = n => { const a = leggiJ('alias', {}); for (let k = 0; k < 5 && a[n]; k++) n = a[n]; return n; };   // nome di prima -> nome di adesso
+  function alias(da, a) { const l = leggiJ('alias', {}); delete l[a]; if (da && da !== a) l[da] = a; scriviJ('alias', l); if (da && localStorage.getItem(LS('ultimo')) === da) localStorage.setItem(LS('ultimo'), a); }
+  function etich(n) {                  // nome leggibile, per i file scaricati e le copie
+    if (!dDoc(n)) return n;
+    const x = mLeggi(n), d = (x && x.dati) || (cache[n] && cache[n].dati) || {};
+    return String((d.gdocs && d.gdocs.titoloDoc) || d.title || 'Google Doc').replace(/[\\/\x00]+/g, '-').slice(0, 80);
+  }
+  const metaDoc = id => g('GET', `${D}/${id}?fields=id,name,appProperties,trashed`);
+  const segnaDoc = (id, si) => g('PATCH', `${D}/${id}?fields=id`, { appProperties: { texteract: si ? '1' : null } });
+  let cartellaExtra = null;
+  async function leggiExtra(docId) {   // {id, dati} o null
+    const l = await g('GET', `${D}?q=${q(`appProperties has { key='extraDi' and value='${docId}' } and trashed=false`)}&fields=files(id)&spaces=drive`);
+    const id = l.files && l.files[0] && l.files[0].id; if (!id) return null;
+    let dati = null; try { dati = JSON.parse(await g('GET', `${D}/${id}?alt=media`, undefined, { testo: true })); } catch (e) { if (/offline/.test(e.message)) throw e; }
+    return { id, dati };
+  }
+  async function scriviExtra(docId, id, dati) {
+    const meta = { appProperties: { extraDi: docId } };
+    if (!id) { if (!cartellaExtra) cartellaExtra = await trovaCartella('Extra', await cart()); Object.assign(meta, { name: docId + '.json', mimeType: 'application/json', parents: [cartellaExtra] }); }
+    const b = 'texweb' + Date.now();
+    return (await g(id ? 'PATCH' : 'POST', `${U}${id ? '/' + id : ''}?uploadType=multipart&fields=id`, `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${b}\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(dati)}\r\n--${b}--`, { ctype: 'multipart/related; boundary=' + b })).id;
+  }
+  async function prendi(docId) {       // il testo intero dal Google Doc: prima apertura su questo dispositivo
+    const r = JSON.parse(await py('collega', await tok(), docId)), ex = await leggiExtra(docId);
+    if (ex && ex.dati) r.project = JSON.parse(await py('conExtra', JSON.stringify(r.project), JSON.stringify(ex.dati)));
+    const n = 'doc:' + docId, rev = nuovoRev();
+    const dati = { v: 1, title: r.stato.titoloDoc || 'Google Doc', tabLevel: (ex && ex.dati && ex.dati.tabLevel) || 0, doc: null, project: r.project, gdocs: r.stato, salvato: new Date().toISOString().slice(0, 19) };
+    mScrivi(n, { id: null, dati, rev, sporco: false, extra: (ex && ex.dati) || null, idExtra: (ex && ex.id) || null });
+    cache[n] = { id: null, dati, revision: rev }; alias(null, n);
+    return n;
+  }
+  const passaggi = {}, copiati = new Set();
+  function passa(name) { return passaggi[name] || (passaggi[name] = passa1(name).finally(() => { delete passaggi[name]; })); }
+  async function passa1(name) {        // da un testo collegato con il suo .json (fino al 29/12) al solo Doc; il .json va in Copie
+    const x = mLeggi(name), id = (x && x.id) || await idDi(name);
+    let altro = null;
+    if (id) { try { altro = await leggiFile(id); } catch (e) { if (!/404/.test(e.message)) throw e; } }
+    const dati0 = x && x.sporco ? x.dati : (altro && altro.dati) || (x && x.dati), docId = dati0.gdocs.docId, n = 'doc:' + docId;
+    const m = await metaDoc(docId), fatto = !!(m.appProperties && m.appProperties.texteract);
+    const pulito = async d => ({ ...d, title: m.name, project: JSON.parse(await py('pulisci', JSON.stringify(d.project || {}))) });
+    if (fatto) {                       // un altro dispositivo l'ha già passato: vale il Doc, più ciò che qui non era ancora partito
+      if (!mLeggi(n)) {
+        if (x && x.sporco) mScrivi(n, { id: null, dati: await pulito(x.dati), rev: nuovoRev(), sporco: true, extra: null, idExtra: null });
+        else await prendi(docId);
+      }
+    } else {
+      let d = dati0;
+      if (x && x.sporco && altro && altro.revision !== x.base && altro.revision !== x.inviando && !stessiDati(altro.dati, x.dati)) d = unisci(x, altro.dati);
+      if (!copiati.has(name)) { await copia(name, 'prima del passaggio al solo Google Doc', d); copiati.add(name); }
+      d = await pulito(d); d.gdocs = { ...d.gdocs, titoloDoc: m.name, imponi: true };    // i livelli del testo passano nel Doc
+      mScrivi(n, { id: null, dati: d, rev: nuovoRev(), sporco: true, extra: null, idExtra: null });
+      try { await segnaDoc(docId, true); } catch (e) { localStorage.removeItem(MK(n)); throw e; }      // non riuscito: resta com'era
+      // da qui vale il Doc; se il .json non si sposta resta dov'è, fuori dall'elenco
+      if (id) try { await g('PATCH', `${D}/${id}?addParents=${await cartCopie()}&removeParents=${await cart()}&fields=id`, { name: name + ' (.json prima del solo Google Doc).json' }); } catch (e) { console.warn(e.message); }
+    }
+    delete cache[n]; localStorage.removeItem(MK(name)); delete cache[name];
+    const nn = nascosti(); if (nn.has(name)) { nn.delete(name); nn.add(n); scriviJ('nascosti', [...nn]); }
+    alias(name, n);
+    return n;
+  }
+  let codaGiri = Promise.resolve();
+  function giroD(name) { const p = codaGiri.then(() => giro1(name)); codaGiri = p.catch(() => { }); return p; }
+  async function giro1(name) {         // Texteract → Doc, un giro alla volta; ciò che si scrive intanto resta da mandare
+    const x = mLeggi(name); if (!x || !collegato(x.dati)) return { collegato: false };
+    const st = x.dati.gdocs;
+    if (!x.sporco && !st.verifica && !st.imponi && st.livelli_ok !== false && !(st.vuote_chiavi || []).length) return { scritto: 0 };
+    let r;
+    try {
+      r = JSON.parse(await py('giro', await tok(), JSON.stringify(st), JSON.stringify(x.dati.project || {}), JSON.stringify(x.extra || null)));
+      if (r.offline || r.errore) return r;
+      if (r.sostituiti && r.sostituiti.length) await copia(name, 'versione del Doc sostituita', r.sostituiti);
+      let y = mLeggi(name) || x, idExtra = x.idExtra, extra = x.extra;
+      if (r.stato) {                   // subito su disco: la base di ciò che nel Doc è già scritto
+        y = { ...y, dati: { ...y.dati, gdocs: r.stato } }; mScrivi(name, y); if (cache[name]) cache[name].dati = y.dati;
+      }
+      if (r.extra) {
+        const ora = await leggiExtra(idD(name)), di = (ora && ora.dati) || null;
+        const u = JSON.parse(await py('extraUnito', JSON.stringify(x.dati.project || {}), JSON.stringify(di), JSON.stringify(x.extra || null)));
+        u.tabLevel = x.dati.tabLevel || 0;
+        idExtra = await scriviExtra(idD(name), ora && ora.id, u); extra = r.extra;
+      }
+      y = mLeggi(name) || y;
+      mScrivi(name, { ...y, extra, idExtra, sporco: y.rev !== x.rev }); ultima = new Date();
+      return r;
+    } catch (e) { return /offline/.test(e.message) ? { offline: true } : { errore: e.message }; }
+  }
+
   let mandando = false, tManda = null, prove = 0;
   async function manda() {
     clearTimeout(tManda); tManda = null;
@@ -332,6 +437,11 @@
         if (!lista.length) break;
         for (const n of lista) {
           const x = mLeggi(n); if (!x || !x.sporco) continue;
+          if (dDoc(n) || collegato(x.dati)) {      // testo collegato: niente .json, va dritto nel Google Doc
+            const r = await giroD(dDoc(n) ? n : await passa(n));
+            if (r.offline) throw new Error('offline'); if (r.errore) throw new Error(r.errore);
+            continue;
+          }
           inAttesa++;
           try {
             const id = x.id || await idDi(n);
@@ -380,6 +490,7 @@
 
   async function datiAttuali(name) {
     if (!cache[name]) { const x = mLeggi(name); if (x) cache[name] = { id: x.id, dati: x.dati, revision: x.rev }; }
+    if (!cache[name] && dDoc(name)) await prendi(idD(name));
     if (!cache[name]) { const id = await idDi(name); if (!id) throw new Error('The text «' + name + '» is not in Drive.'); const r = await leggiFile(id); cache[name] = { id, ...r }; }
     return cache[name];
   }
@@ -421,21 +532,6 @@
   const nascosti = () => { try { return new Set(JSON.parse(localStorage.getItem(LS('nascosti')) || '[]')); } catch (e) { return new Set(); } };
   const dataBreve = iso => { const d = new Date(iso), p = n => String(n).padStart(2, '0'); return `${p(d.getDate())}/${p(d.getMonth() + 1)} ${p(d.getHours())}:${p(d.getMinutes())}`; };
 
-  async function giroDoc(name, fn) {
-    let c; try { c = await datiAttuali(name); } catch (e) { return { esce: { offline: true } }; }
-    const dati = c.dati;
-    if (!dati.gdocs) return { esce: { collegato: false } };
-    if (inAttesa) return { esce: { occupato: true } };
-    if (!inLinea()) return { esce: { offline: true } };
-    // senza token (chiesto solo quando c'è da mandare) la rete c'è: niente «Doc: offline», il giro riprova da solo
-    // (RAV, 22/12: «non capisco perche di fianco all'icona doc appare la scritta doc offline»)
-    if (senzaRete) return { esce: { occupato: true } };
-    let r;
-    try { r = JSON.parse(await py(fn, await tok(), JSON.stringify(dati.gdocs), JSON.stringify(dati.project || {}))); }
-    catch (e) { return { esce: /offline/.test(e.message) ? { offline: true } : { errore: e.message } }; }
-    return r.offline || r.errore ? { esce: r } : { r, dati };
-  }
-
   const API = {
     async bootstrap() {
       await pronto; try { await cart(); } catch (e) { }      // senza rete: la cartella si trova dopo
@@ -444,13 +540,27 @@
       return { file: localStorage.getItem(LS('ultimo')), remoto: true, ia: { on: false }, dati: 'Drive › Texteract' };
     },
     async list(tutti) {
-      const n = nascosti();
-      let l = [];
-      try { l = await elenco(); } catch (e) { if (!/offline/.test(e.message)) throw e; }
+      const n = nascosti(), mappa = leggiJ('docDi', {});          // mappa: file .json -> Doc a cui è collegato ('' se nessuno)
+      let l = [], docs = [], inRete = false;
+      try {
+        let j;
+        [j, docs] = await Promise.all([elenco(), g('GET', `${D}?q=${q("appProperties has { key='texteract' and value='1' } and mimeType='application/vnd.google-apps.document' and trashed=false")}&fields=files(id,name,modifiedTime)&orderBy=modifiedTime desc&pageSize=500&spaces=drive`).then(r => r.files || [])]);
+        inRete = true;
+        await Promise.all(j.map(async f => { if (mappa[f.id] === undefined) { const d = (await leggiFile(f.id)).dati; mappa[f.id] = (d.gdocs && d.gdocs.docId) || ''; } }));
+        scriviJ('docDi', Object.fromEntries(j.map(f => [f.id, mappa[f.id]])));
+        const gia = new Set(docs.map(d => d.id));
+        for (const f of j) {
+          const d = mappa[f.id]; if (d && gia.has(d)) continue;      // già passato al solo Doc
+          if (d) try { f.title = (await metaDoc(d)).name; } catch (e) { }
+          l.push(f);
+        }
+        l = docs.map(d => ({ name: 'doc:' + d.id, title: d.name, mtime: d.modifiedTime })).concat(l).sort((a, b) => String(b.mtime).localeCompare(String(a.mtime)));
+      } catch (e) { if (!/offline/.test(e.message)) throw e; }
       const visti = new Set(l.map(f => f.name));
       for (const m of mNomi()) if (!visti.has(m)) {          // testi solo su questo dispositivo (senza rete, o non ancora inviati)
         const x = mLeggi(m) || {}; const d = x.dati || {};
-        l.push({ name: m, title: d.title || m, mtime: d.salvato ? d.salvato + 'Z' : '' });
+        if (inRete && dDoc(m) && !x.sporco) continue;         // Doc tolto dal Drive o non più collegato
+        l.push({ name: m, title: (d.gdocs && d.gdocs.titoloDoc) || d.title || m, mtime: d.salvato ? d.salvato + 'Z' : '' });
       }
       return l.filter(f => tutti ? n.has(f.name) : !n.has(f.name)).map(f => ({ name: f.name, title: f.title, mtime: f.mtime ? dataBreve(f.mtime) : '' }));
     },
@@ -458,17 +568,28 @@
     async create(title) {
       title = String(title || '').trim() || 'Senza titolo';
       const base = title.replace(/[\\/\x00]+/g, '-').replace(/^[ .]+|[ .]+$/g, '').slice(0, 80) || 'Senza titolo';
-      const nomi = new Set(mNomi());
+      const nomi = new Set([...mNomi(), ...Object.keys(leggiJ('alias', {}))]);
       try { (await elenco()).forEach(f => nomi.add(f.name)); } catch (e) { if (!/offline/.test(e.message)) throw e; }
       let nome = base, k = 2;
       while (nomi.has(nome)) nome = `${base} (${k++})`;
       return { name: nome, title };
     },
     async load(name) {
+      if (dDoc(name)) {                // la copia di qui, subito; le novità del Doc le chiede la pagina con docApri
+        let x = mLeggi(name);
+        if (!x) { await prendi(idD(name)); x = mLeggi(name); }
+        cache[name] = { id: null, dati: x.dati, revision: x.rev }; localStorage.setItem(LS('ultimo'), name);
+        const d = x.dati;
+        return { project: d.project || { sections: [] }, tabLevel: d.tabLevel || 0, revision: x.rev, title: d.gdocs.titoloDoc || d.title, name, doc: null, gdoc: d.gdocs.url };
+      }
       const x = mLeggi(name);
       let id = null, r = null;
+      // se il passaggio non riesce il testo si apre come prima, e si riprova al prossimo giro
+      const prova = async () => { try { return await API.load(await passa(name)); } catch (e) { console.warn('passaggio al solo Doc rinviato: ' + e.message); return null; } };
+      if (x && collegato(x.dati) && conToken()) { const p = await prova(); if (p) return p; }
       try { id = (x && x.id) || await idDi(name); if (id) r = await leggiFile(id); }
       catch (e) { if (!x || !/offline/.test(e.message)) throw e; }     // senza rete: la copia locale
+      if (r && collegato(r.dati) && !(x && collegato(x.dati))) { const p = await prova(); if (p) return p; }
       if (r && x && x.sporco) {                                     // modifiche di qui non ancora inviate: si uniscono a ciò che ha il Drive
         let y = { ...x, id };
         const nostra = r.revision === x.base || r.revision === x.inviando;
@@ -492,7 +613,7 @@
       opts = opts || {};
       const x = mLeggi(name), c = cache[name] || (x && { id: x.id, dati: x.dati, revision: x.rev });
       const vecchio = (c && c.dati) || {};
-      const d = { v: 1, title: opts.title || vecchio.title || name, tabLevel: opts.tabLevel || 0, doc: vecchio.doc || null, project, salvato: new Date().toISOString().slice(0, 19) };
+      const d = { v: 1, title: (collegato(vecchio) && vecchio.gdocs.titoloDoc) || opts.title || vecchio.title || name, tabLevel: opts.tabLevel || 0, doc: vecchio.doc || null, project, salvato: new Date().toISOString().slice(0, 19) };
       if (vecchio.gdocs) d.gdocs = vecchio.gdocs;
       const rev = metti(name, d);
       localStorage.setItem(LS('ultimo'), name);
@@ -512,41 +633,69 @@
       const c = await datiAttuali(name); await codaScritture;
       const titolo = (c.dati.project && c.dati.project.titolo) || c.dati.title || name;
       const b = await py('esporta', await tok(), JSON.stringify(cache[name].dati.project || {}), titolo, formato);
-      const nomeFile = name + '.' + formato;
+      const nomeFile = etich(name) + '.' + formato;
       scarica(b, nomeFile, formato === 'pdf' ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
       return { ok: true, file: nomeFile, drive: null };
     },
-    async docCollega(name, docId) {
-      const c = await datiAttuali(name); await codaScritture;
-      const r = JSON.parse(await py('collega', await tok(), docId));
+    async docCollega(name, docId) {     // il testo prende il contenuto del Doc e da qui vive lì; quello di prima va in Copie
+      const c = await datiAttuali(name), id = c.id || (dDoc(name) ? null : await idDi(name)); await codaScritture;
       await copia(name, 'prima del collegamento al Doc', c.dati);
-      const vecchio = cache[name].dati;
-      for (const k of ['lingua', 'obiettivo', 'appunti']) if (vecchio.project && vecchio.project[k] && !(k in r.project)) r.project[k] = vecchio.project[k];
-      const d = { ...vecchio, project: r.project, gdocs: r.stato, salvato: new Date().toISOString().slice(0, 19) };
-      metti(name, d); await manda();
-      return API.load(name);
+      const n = await prendi(docId), x = mLeggi(n), v = c.dati.project || {};
+      let agg = false;
+      for (const k of ['lingua', 'obiettivo', 'appunti']) if (v[k] && !(k in x.dati.project)) { x.dati.project[k] = v[k]; agg = true; }
+      if (agg) { mScrivi(n, x); cache[n] = { id: null, dati: x.dati, revision: x.rev }; metti(n, x.dati); }
+      await segnaDoc(docId, true);
+      if (id) await g('PATCH', `${D}/${id}?addParents=${await cartCopie()}&removeParents=${await cart()}&fields=id`, {});
+      if (name !== n) { localStorage.removeItem(MK(name)); delete cache[name]; alias(name, n); }
+      return API.load(n);
     },
-    async docScollega(name) {
+    async docScollega(name) {           // il testo torna un file .json; il Doc resta nel Drive
       const c = await datiAttuali(name);
-      if (c.dati.gdocs) { const d = { ...c.dati }; delete d.gdocs; metti(name, d); }
+      if (!c.dati.gdocs) return { ok: true };
+      const d = { ...c.dati }; delete d.gdocs;
+      const nuovo = (await API.create(d.title)).name;
+      metti(nuovo, d); await manda();
+      if (dDoc(name)) { try { await segnaDoc(idD(name), false); } catch (e) { } }
+      localStorage.removeItem(MK(name)); delete cache[name]; alias(name, nuovo);
       return { ok: true };
     },
     async ripresa(name) {               // il telefono riprende l'app rimasta in sottofondo: il Drive ha una versione più nuova?
+      if (dDoc(name)) return { cambiato: false };       // ci pensa docApri
       const x = mLeggi(name); if (!x || x.sporco || !x.id || senzaRete || !inLinea() || !(token && Date.now() < scade - 60000)) return { cambiato: false };
       const rv = revDi(await g('GET', `${D}/${x.id}?fields=appProperties,version`));
       return { cambiato: !!x.fuso || rv !== x.base };
     },
     async docSync(name) {               // Texteract → Doc, e basta: il testo aperto non cambia mai (RAV, 28/12)
-      const c = await giroDoc(name, 'giro'); if (c.esce) return c.esce;
-      const r = c.r;
-      if (r.sostituiti && r.sostituiti.length) await copia(name, 'versione del Doc sostituita', r.sostituiti);
-      if (r.stato) metti(name, { ...cache[name].dati, gdocs: r.stato });   // solo lo stato del collegamento, sul testo com'è adesso
-      return { ora: ora(), scritto: r.scritto, livelli: r.livelli || [], bloccati: r.bloccati || [] };
+      const c = await datiAttuali(name); if (!collegato(c.dati)) return { collegato: false };
+      if (!inLinea()) return { offline: true };
+      if (!conToken()) { if (sporchi().length) manda(); return { ora: ora(), scritto: 0 }; }   // il token si chiede al primo tocco utile
+      let r;
+      try { r = await giroD(dDoc(name) ? name : await passa(name)); } catch (e) { return /offline/.test(e.message) ? { offline: true } : { errore: e.message }; }
+      return r.offline || r.errore || r.collegato === false ? r : { ora: ora(), scritto: r.scritto, livelli: r.livelli || [], bloccati: r.bloccati || [] };
     },
     async docApri(name) {               // Doc → Texteract, una volta sola all'apertura: propone, decide la pagina
-      const c = await giroDoc(name, 'apri'); if (c.esce) return c.esce;
-      if (c.r.project) await copia(name, "prima dell'aggiornamento dal Doc", c.dati);
-      return { project: c.r.project || null };
+      let c = await datiAttuali(name); if (!collegato(c.dati)) return { collegato: false };
+      if (!inLinea()) return { offline: true };
+      if (!conToken()) return { senzaToken: true, del: c.dati.salvato ? dataBreve(c.dati.salvato + 'Z') : '' };
+      try {
+        if (!dDoc(name)) return { riapri: await passa(name) };
+        await codaGiri;
+        const x = mLeggi(name) || {}; c = { dati: x.dati };
+        const ex = await leggiExtra(idD(name)), di = (ex && ex.dati) || null;
+        const r = JSON.parse(await py('apri', await tok(), JSON.stringify(c.dati.gdocs), JSON.stringify(c.dati.project || {}), JSON.stringify(di), JSON.stringify(x.extra || null)));
+        if (r.offline || r.errore) return r;
+        if (r.titolo) { const y = mLeggi(name); y.dati.title = r.titolo; y.dati.gdocs.titoloDoc = r.titolo; mScrivi(name, y); if (cache[name]) cache[name].dati = y.dati; }
+        if (r.project) { extraVisti[name] = di; await copia(name, "prima dell'aggiornamento dal Doc", c.dati); }
+        return { project: r.project || null, titolo: r.titolo };
+      } catch (e) { return /offline/.test(e.message) ? { offline: true } : { errore: e.message }; }
+    },
+    async docPreso(name) {              // la pagina ha preso ciò che docApri proponeva: gli extra dell'altro dispositivo sono anche i suoi
+      const x = mLeggi(name); if (x && name in extraVisti) { x.extra = extraVisti[name]; delete extraVisti[name]; mScrivi(name, x); }
+      return true;
+    },
+    async accedi() {                    // dal tocco su «Update from the Google Doc»
+      if (!conToken()) { if (!tokenClient) await gisPronto; await chiediToken(''); senzaRete = false; errore = null; }
+      await manda(); await codaGiri; return true;
     },
     // link incollato (RAV, 21/12: «permetti di aprire google docs da link copiato»). Con drive.file Texteract apre
     // un Doc solo se è suo o se è stato scelto nel selettore: se il Doc non è ancora autorizzato, il selettore si apre
@@ -567,26 +716,27 @@
       if (f.mimeType !== 'application/vnd.google-apps.document') throw new Error('The link is not a Google Doc.');
       return { id, name: f.name };
     },
-    async apriDaLink(link) {             // un testo nuovo, con il nome del Doc, collegato al Doc
+    async apriDaLink(link) {             // un Google Doc: si apre così com'è, senza un file accanto
       const a = await API.accessoDoc(link); if (!a) return null;
-      const nome = (await API.create(a.name)).name;
-      const d = { v: 1, title: a.name, tabLevel: 0, doc: null, project: { sections: [] }, salvato: new Date().toISOString().slice(0, 19) };
-      cache[nome] = { id: null, dati: d, revision: null };       // nel Drive solo se il collegamento riesce
-      try { await API.docCollega(nome, a.id); }
-      catch (e) { delete cache[nome]; localStorage.removeItem(MK(nome)); throw e; }
-      return nome;
+      const n = 'doc:' + a.id;
+      if (!mLeggi(n)) await prendi(a.id);
+      await segnaDoc(a.id, true); alias(null, n);
+      const nn = nascosti(); if (nn.delete(n)) scriviJ('nascosti', [...nn]);
+      return n;
     },
     // «Save as Google Doc» (RAV, 22/12: «salvare come doc e associarlo perennemente»): Doc nuovo nella cartella
     // Texteract, nella forma delle matrici, collegato subito; da lì il giro lo tiene uguale al testo
     async salvaComeDoc(name) {
       await manda();
       const c = await datiAttuali(name); await codaScritture;
-      if (c.dati.gdocs) throw new Error('This text is already linked to a Google Doc.');
+      name = vero(name); if (c.dati.gdocs) throw new Error('This text is already linked to a Google Doc.');
       if (!inLinea()) throw new Error('offline');
       const titolo = String((c.dati.project && c.dati.project.titolo) || c.dati.title || name).trim() || name;
       const r = JSON.parse(await py('salvaComeDoc', await tok(), JSON.stringify(c.dati.project || {}), titolo, await cart()));
-      const att = cache[name];
-      metti(name, { ...att.dati, gdocs: r.stato }); await manda();
+      const att = cache[name], n = 'doc:' + r.stato.docId, id = (mLeggi(name) || {}).id || att.id;
+      metti(n, { ...att.dati, title: r.stato.titoloDoc || titolo, gdocs: r.stato }); await segnaDoc(r.stato.docId, true);
+      if (id) await g('PATCH', `${D}/${id}?addParents=${await cartCopie()}&removeParents=${await cart()}&fields=id`, {});
+      localStorage.removeItem(MK(name)); delete cache[name]; alias(name, n); await manda();
       return { url: r.stato.url, uguale: r.uguale };
     },
     async scegliDoc() { const f = await picker('doc'); return f ? f.id : null; },
@@ -661,6 +811,8 @@
     },
     async docSync() { return { collegato: false }; },
     async docApri() { return { collegato: false }; },
+    async docPreso() { return true; },
+    async accedi() { return true; },
     async ripresa() { return { cambiato: false }; },
     docCollega: soloGoogle, docScollega: soloGoogle, scegliDoc: soloGoogle, accessoDoc: soloGoogle, apriDaLink: soloGoogle, importa: soloGoogle, salvaComeDoc: soloGoogle
   };
@@ -672,8 +824,8 @@
   }
   API.scaricaFile = async name => {
     const d = await datiPerFile(name);
-    scarica(new TextEncoder().encode(JSON.stringify(d, null, 1)), name + '.json', 'application/json');
-    return name + '.json';
+    scarica(new TextEncoder().encode(JSON.stringify(d, null, 1)), etich(name) + '.json', 'application/json');
+    return etich(name) + '.json';
   };
   API.apriFileLocale = () => new Promise((ok, ko) => {
     const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.json,application/json';
@@ -695,6 +847,7 @@
   API.passaAGoogle = () => { localStorage.setItem(LS('modo'), 'google'); location.reload(); };
   API.modo = () => modo;
 
+  const extraVisti = {}, SENZA_NOME = new Set(['create', 'accessoDoc', 'apriDaLink']);
   window.TEXWEB = {
     API,
     async chiama(fn, args) {
@@ -702,6 +855,7 @@
       const k = fn.replace(/^api_/, '');
       const f = (modo === 'locale' && LOC[k]) || API[k];
       if (!f) return Promise.reject(new Error('Not available in the web version.'));
+      if (modo !== 'locale' && typeof args[0] === 'string' && !SENZA_NOME.has(k)) args = [vero(args[0]), ...args.slice(1)];
       const r = await f(...args);
       if (k === 'bootstrap' && !r.file && window.texSplashVia) window.texSplashVia();   // nessun testo da caricare: via il logo
       return r;

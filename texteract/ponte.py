@@ -140,17 +140,41 @@ def _giro(token, st_json, proj_json, fai):
         return json.dumps({'errore': str(e)[:300]})
 
 
-def giro(token, st_json, proj_json):
-    """Come api_docSync, senza file: Texteract → Doc e basta. Restituisce lo stato nuovo e ciò che nel Doc è stato sostituito."""
+def giro(token, st_json, proj_json, prima_json='null'):
+    """Come api_docSync, senza file: Texteract → Doc e basta. Restituisce lo stato nuovo e ciò che nel Doc è stato sostituito.
+    `extra`: ciò che il Doc non tiene, se è cambiato dall'ultimo scambio (`prima`)."""
     def fai(st, proj):
         nuovo, esito = gdocs.manda(API, st, proj)
-        return dict(esito, stato=nuovo)
+        ex = gdocs.extra_da(proj)
+        return dict(esito, stato=nuovo, extra=None if ex == json.loads(prima_json) else ex)
     return _giro(token, st_json, proj_json, fai)
 
 
-def apri(token, st_json, proj_json):
-    """Come api_docApri: il testo con le novità del Doc, o None."""
-    return _giro(token, st_json, proj_json, lambda st, proj: {'project': gdocs.novita(API, st, proj)})
+def apri(token, st_json, proj_json, extra_json='null', prima_json='null'):
+    """Come api_docApri: il testo con le novità del Doc e degli extra, o None; e il nome attuale del Google Doc."""
+    def fai(st, proj):
+        nuovo = gdocs.novita(API, st, proj)
+        ex, prima = json.loads(extra_json), json.loads(prima_json)
+        if ex and ex != prima:
+            con = gdocs.con_extra(nuovo or proj, ex, prima)
+            if con != (nuovo or proj):
+                nuovo = con
+        return {'project': nuovo, 'titolo': getattr(API, 'titolo_doc', None)}
+    return _giro(token, st_json, proj_json, fai)
+
+
+def pulisci(proj_json):
+    """Solo al passaggio dal vecchio .json: senza le sottosezioni vuote doppie."""
+    return json.dumps(gdocs.togli_doppioni(json.loads(proj_json))[0], ensure_ascii=False)
+
+
+def conExtra(proj_json, extra_json):
+    return json.dumps(gdocs.con_extra(json.loads(proj_json), json.loads(extra_json)), ensure_ascii=False)
+
+
+def extraUnito(proj_json, extra_json, prima_json):
+    """Gli extra da scrivere: quelli di qui più ciò che nel frattempo ha cambiato un altro dispositivo."""
+    return json.dumps(gdocs.extra_unito(json.loads(proj_json), json.loads(extra_json), json.loads(prima_json)), ensure_ascii=False)
 
 
 def esporta(token, proj_json, titolo, formato):

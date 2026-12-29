@@ -388,6 +388,132 @@ def porta_colori(vecchio, nuovo):
     return nuovo
 
 
+# ------------------------------------------------------------------ ciò che il Doc non sa tenere (RAV, 29/12: «solo il Doc»)
+
+_DEL_DOC = {'v', 'titolo', 'abstract', 'appunti', 'inizi', 'sections'}
+_DI_PAGINA = {'title', 'blocks', 'sections', 'collapsed', 'open', 'id', 'tab'}
+
+
+def _in_fila(project):
+    """[(chiave, livello, sezione)]: la chiave è il titolo, con un numero se si ripete; None per le sezioni senza titolo."""
+    out, visti = [], {}
+
+    def giro(ss, lv):
+        for s in ss:
+            t = ' '.join(str(s.get('title', '')).split())
+            if t:
+                visti[t] = visti.get(t, 0) + 1
+            out.append(((t if visti[t] == 1 else '%s #%d' % (t, visti[t])) if t else None, lv, s))
+            giro(s.get('sections') or [], lv + 1)
+    giro(project.get('sections') or [], 0)
+    return out
+
+
+def _testo_blocchi(bb):
+    return '\n'.join(b.get('text', '') for b in bb if b.get('text', '').strip()).strip('\n')
+
+
+def extra_da(project):
+    """Ciò che sta in Texteract e non nel Doc: lingua, obiettivo, colori, blocchi con note o stati, sezioni senza titolo."""
+    ex = {'v': 1, 'testo': {k: v for k, v in project.items() if k not in _DEL_DOC and v not in (None, '', [], {})},
+          'sez': {}, 'blocchi': {}, 'senza': []}
+    sopra = ''
+    for k, lv, s in _in_fila(project):
+        bb = s.get('blocks') or []
+        if k is None:
+            if _testo_blocchi(bb) or s.get('colore'):          # una sezione vuota e senza titolo non dice niente
+                ex['senza'].append({'dopo': sopra, 'lv': lv, 's': {a: b for a, b in s.items() if a not in ('sections', 'id')}})
+            continue
+        sopra = k
+        altro = {a: b for a, b in s.items() if a not in _DI_PAGINA and b not in (None, '', [], {}, False)}
+        if altro:
+            ex['sez'][k] = altro
+        if len([b for b in bb if b.get('text', '').strip()]) > 1 or any(b.get(c) for b in bb for c in ('title', 'status', 'notes', 'ai', 'kind')):
+            ex['blocchi'][k] = [{a: v for a, v in b.items() if a != 'id'} for b in bb]
+    return ex
+
+
+def con_extra(project, extra, prima=None):
+    """Il progetto con gli extra salvati da un altro dispositivo. `prima`: gli extra dell'ultimo scambio di questo; ciò che da
+    allora è cambiato qui resta com'è. Un extra senza più la sua sezione si ignora."""
+    if not extra:
+        return project
+    project = copy.deepcopy(project)
+    qui, p = extra_da(project), prima or {}
+    for a in set(extra.get('testo', {})) | set(p.get('testo', {})):
+        if qui['testo'].get(a) == p.get('testo', {}).get(a):
+            if a in extra.get('testo', {}):
+                project[a] = extra['testo'][a]
+            else:
+                project.pop(a, None)
+    fila = _in_fila(project)
+    for k, _, s in fila:
+        if k is None:
+            continue
+        q, b, e = qui['sez'].get(k, {}), p.get('sez', {}).get(k, {}), extra.get('sez', {}).get(k, {})
+        for a in set(b) | set(e):
+            if q.get(a) == b.get(a):
+                if a in e:
+                    s[a] = e[a]
+                else:
+                    s.pop(a, None)
+        eb = extra.get('blocchi', {}).get(k)
+        if eb and qui['blocchi'].get(k) == p.get('blocchi', {}).get(k) and _testo_blocchi(eb) == _testo_blocchi(s.get('blocks') or []):
+            s['blocks'] = copy.deepcopy(eb)
+    # sezioni senza titolo ma con un testo: esistono solo qui, non si perdono
+    lista, gia = [[lv, k, s] for k, lv, s in fila], [_testo_blocchi(s.get('blocks') or []) for k, _, s in fila if k is None]
+    note = [x['s'] for x in p.get('senza', [])]
+    nuove = False
+    for x in extra.get('senza', []):
+        if x['s'] in note or _testo_blocchi(x['s'].get('blocks') or []) in gia:
+            continue
+        pos = next((n for n, y in enumerate(lista) if y[1] == x['dopo']), len(lista) - 1 if x['dopo'] else -1)
+        lista.insert(pos + 1, [x['lv'], None, dict(copy.deepcopy(x['s']), sections=[])]); nuove = True
+    if nuove:
+        secs, pila = [], []
+        for lv, _, s in lista:
+            s['sections'] = []
+            del pila[min(lv, len(pila)):]
+            (pila[-1]['sections'] if pila else secs).append(s); pila.append(s)
+        project['sections'] = secs
+    return project
+
+
+def extra_unito(project, extra, prima):
+    """Ciò che si scrive nel file degli extra: quelli di questo dispositivo, più quelli cambiati da un altro, comprese le
+    sezioni che questo dispositivo non ha ancora preso dal Doc."""
+    ex = extra_da(con_extra(project, extra, prima))
+    titoli = {k for k, _, _ in _in_fila(project)}
+    for campo in ('sez', 'blocchi'):
+        for k, v in ((extra or {}).get(campo) or {}).items():
+            if k not in titoli and k not in ((prima or {}).get(campo) or {}):
+                ex[campo][k] = v
+    return ex
+
+
+def togli_doppioni(project):
+    """Solo al passaggio dal vecchio .json: l'unione di due versioni ha lasciato sottosezioni vuote doppie (29/12, 11 nel testo
+    di RAV). Di due sezioni con lo stesso titolo nella stessa parte, senza testo né sottosezioni, resta la più interna."""
+    project = copy.deepcopy(project)
+    n = 0
+    for parte in project.get('sections') or []:
+        visti = {}
+
+        def giro(ss, lv):
+            for s in ss:
+                t = ' '.join(str(s.get('title', '')).split())
+                if t and not s.get('sections') and not _testo_blocchi(s.get('blocks') or []):
+                    visti.setdefault(t, []).append((lv, s, ss))
+                giro(s.get('sections') or [], lv + 1)
+        giro(parte.get('sections') or [], 1)
+        for l in visti.values():
+            tieni = max(l, key=lambda x: x[0])
+            for x in l:
+                if x is not tieni:
+                    x[2][:] = [s for s in x[2] if s is not x[1]]; n += 1
+    return project, n
+
+
 # ------------------------------------------------------------------ confronto a tre
 
 def _intatta(l, b):
@@ -654,39 +780,64 @@ def riconcilia(base, locale, remoto):
     return out
 
 
-def livelli_voluti(base, locale, remoto):
-    """Il livello che ogni voce di `remoto` (il Doc dopo le scritture) deve avere: quello di Texteract per ogni voce che
-    Texteract ha (i livelli sono suoi, 22/12), quello del Doc per le voci che ci sono solo nel Doc."""
+def livelli_voluti(base, locale, remoto, prima=None, imponi=True, note=None, altri=None):
+    """Il livello che ogni voce di `remoto` (il Doc dopo le scritture) deve avere. Dal 29/12 il Doc è l'unico testo (RAV: «Sì,
+    solo il Doc»): vale il livello di Texteract solo dove Texteract lo ha cambiato dall'ultimo giro (o la voce è nuova);
+    altrove quello che il Doc aveva prima delle scritture (`prima`), perché Docs, scrivendo, può spostarne qualcuno da sé.
+    `altri`: {chiave: livello} cambiati nel Doc e non ancora presi qui: restano anche quando `imponi`.
+    `imponi`: valgono tutti i livelli di Texteract (passaggio dal vecchio .json, o giro che ricontrolla le proprie scritture)."""
     sm = difflib.SequenceMatcher(None, [v['title'] for v in remoto], [v['title'] for v in locale], autojunk=False)
-    out = [v['level'] for v in remoto]
+    m = allinea(base or [], locale)
+    out = [(prima or {}).get(v['key'], v)['level'] for v in remoto]
     for op, i1, i2, j1, j2 in sm.get_opcodes():
         if op != 'equal':
             continue
         for k in range(i2 - i1):
-            out[i1 + k] = locale[j1 + k]['level']
+            l, b = locale[j1 + k], (base[m[j1 + k]] if m[j1 + k] is not None else None)
+            if (altri or {}).get(remoto[i1 + k]['key']) is not None and b is not None and b['level'] == l['level']:
+                out[i1 + k] = altri[remoto[i1 + k]['key']]
+            elif imponi or b is None or b['level'] != l['level'] or remoto[i1 + k]['key'] not in (prima or {}) \
+                    or (note is not None and remoto[i1 + k]['key'] not in note):   # nuova, o scritta da un giro rimasto a metà
+                out[i1 + k] = l['level']
     return out
 
 
 def richieste_livelli(remoto, livelli):
-    """Rifà l'elenco del corpo con i livelli voluti (uno per voce di `remoto`), solo se cambiano.
+    """Porta le voci di `remoto` ai livelli voluti, senza cambiare elenco: il numero di partenza (0 o 1) resta.
 
-    Docs non sposta il livello di una voce esistente: si tolgono i punti, si azzerano i rientri,
-    si mettono tante tabulazioni quanto il livello e si ricrea l'elenco (procedura di ipertesto-rav-ltd).
-    """
-    if all(v['level'] == l for v, l in zip(remoto, livelli)):
+    Provato sul Doc vero (copia di lavoro, 29/12). Docs non sposta il livello di una voce: si tolgono i punti, si azzerano i
+    rientri, si mettono le tabulazioni e si rimettono i punti. Le voci rimesse entrano nell'elenco della voce che le precede,
+    con lo stesso listId e lo stesso inizio, a due condizioni: l'elenco ha il modello NUMBERED_DECIMAL_NESTED (lo si dà prima
+    alla voce che resta), e fra le voci rimesse ce n'è una di livello 0, perché Docs toglie a tutte il minimo delle
+    tabulazioni. Perciò si parte dopo una voce di livello 0 che resta com'è, con una riga provvisoria in testa, tolta alla fine."""
+    diverse = [n for n, (v, l) in enumerate(zip(remoto, livelli)) if v['level'] != l]
+    if not diverse:
         return []
-    da, a = remoto[0]['start'], remoto[-1]['end']
-    rq = [{'deleteParagraphBullets': {'range': {'startIndex': da, 'endIndex': a}}},
-          {'updateParagraphStyle': {'range': {'startIndex': da, 'endIndex': a},
-                                    'paragraphStyle': {'indentStart': {'magnitude': 0, 'unit': 'PT'},
-                                                       'indentFirstLine': {'magnitude': 0, 'unit': 'PT'}},
-                                    'fields': 'indentStart,indentFirstLine'}}]
-    tot = 0
-    for v, l in sorted(zip(remoto, livelli), key=lambda x: -x[0]['start']):
-        if l:
-            rq.append({'insertText': {'location': {'index': v['start']}, 'text': '\t' * l}}); tot += l
-    rq.append({'createParagraphBullets': {'range': {'startIndex': da, 'endIndex': a + tot},
-                                          'bulletPreset': 'NUMBERED_DECIMAL_NESTED'}})
+    ferme = [n for n in range(len(remoto)) if remoto[n]['level'] == 0 and livelli[n] == 0]
+    if not ferme or ferme[0] > diverse[0]:
+        return []                                       # la prima voce deve essere di livello 0
+    modello, rq = 'NUMBERED_DECIMAL_NESTED', []
+    # una parte alla volta, dalla fine: si toccano solo le parti con un livello da cambiare, e gli indici prima restano validi
+    for f, dopo in reversed(list(zip(ferme, ferme[1:] + [len(remoto)]))):
+        qui = [n for n in diverse if f < n < dopo]
+        if not qui:
+            continue
+        voci = list(zip(remoto, livelli))[f + 1:qui[-1] + 1]
+        da, a = voci[0][0]['start'], voci[-1][0]['end']
+        rq += [{'createParagraphBullets': {'range': {'startIndex': remoto[f]['start'], 'endIndex': remoto[f]['end']},
+                                           'bulletPreset': modello}},
+               {'deleteParagraphBullets': {'range': {'startIndex': da, 'endIndex': a}}},
+               {'updateParagraphStyle': {'range': {'startIndex': da, 'endIndex': a},
+                                         'paragraphStyle': {'indentStart': {'magnitude': 0, 'unit': 'PT'},
+                                                            'indentFirstLine': {'magnitude': 0, 'unit': 'PT'}},
+                                         'fields': 'indentStart,indentFirstLine'}}]
+        tot = 0
+        for v, l in reversed(voci):
+            if l:
+                rq.append({'insertText': {'location': {'index': v['start']}, 'text': '\t' * l}}); tot += l
+        rq += [{'insertText': {'location': {'index': da}, 'text': '.\n'}},      # la riga provvisoria, a livello 0
+               {'createParagraphBullets': {'range': {'startIndex': da, 'endIndex': a + tot + 2}, 'bulletPreset': modello}},
+               {'deleteContentRange': {'range': {'startIndex': da, 'endIndex': da + 2}}}]
     return rq
 
 
@@ -795,6 +946,9 @@ def base_dopo(base, locale, prima, mandate, dopo):
     out = []
     for v in dopo:
         k = v['key']
+        # livello cambiato solo nel Doc: la base tiene quello di prima, così `novita` lo prende alla prossima apertura
+        if k in prima and k in loc and loc[k]['level'] == vecchie[k]['level'] != v['level']:
+            v = dict(v, level=vecchie[k]['level'])
         if k in prima and k not in vecchie:
             continue                                    # aggiunta nel Doc
         if k in prima and k not in mandate and not _uguale_doc(prima[k], vecchie[k]) and not (k in loc and _uguale_doc(loc[k], prima[k])):
@@ -818,7 +972,7 @@ def base_dopo(base, locale, prima, mandate, dopo):
 
 
 def sincronizza(api, doc_id, base, locale, titoli=('', '', ''), abstracts=(None, '', None), appunti=None, vuote=None,
-                rifai_elenco=True):
+                rifai_elenco=True, imponi=True, altri=None):
     """Un giro: legge il Doc, confronta, scrive nel Doc ciò che è cambiato in Texteract, rilegge.
 
     Manda soltanto (RAV, 28/12: «aggiornamento dal doc solo in apertura di texteract»): nulla di ciò che si legge qui torna
@@ -840,6 +994,7 @@ def sincronizza(api, doc_id, base, locale, titoli=('', '', ''), abstracts=(None,
             pulite = len(via)
             doc = api.get(doc_id)
     remoto = leggi(doc)
+    note_base = {b['key'] for b in base or []}
     if base is not None:
         base = riconcilia(base, locale, remoto)     # scritture di un giro rimasto a metà: già fatte, non da rimandare
     rt = intestazione(doc)
@@ -894,27 +1049,23 @@ def sincronizza(api, doc_id, base, locale, titoli=('', '', ''), abstracts=(None,
     if corpo or note:
         doc = api.get(doc_id)
         remoto = leggi(doc)
-    # livelli: dopo le scritture ogni voce del Doc prende il livello di Texteract se in Texteract è nuova o vi ha cambiato livello;
-    # le altre tengono quello del Doc. Le voci si accoppiano per titolo (prima si chiedeva che tutti i titoli fossero uguali: con
-    # una sezione cambiata nel Doc o una voce vuota il controllo saltava e le sezioni nuove restavano al livello di quella sopra)
+    # livelli: vedi livelli_voluti e richieste_livelli. Le voci si accoppiano per titolo
     livelli_diversi = []
-    livelli = livelli_voluti(base, locale, remoto)
-    rq = richieste_livelli(remoto, livelli) if remoto else []
-    if rq and (inizi(doc) != [1, 1, 1, 1] or not rifai_elenco):
-        # rifare l'elenco lo farebbe ripartire da 1 (l'API non sa fissare il numero di partenza): il Doc tiene i suoi
-        # livelli, Texteract i suoi, e la pagina avvisa (22/12, «0 Introduzione» diventata «1»)
-        livelli_diversi = [v['title'] for v, l in zip(remoto, livelli) if v['level'] != l]
-        rq = []
+    livelli = livelli_voluti(base, locale, remoto, prima, imponi, note_base, altri)
+    rq = richieste_livelli(remoto, livelli) if remoto and rifai_elenco else []
     if rq:
         api.batch(doc_id, rq)
         scritto += len(rq)
-        remoto = leggi(api.get(doc_id))
-    # i livelli del Doc sono quelli voluti? Se no il giro dopo non si ferma al giro rapido e riprova (Docs può rifare l'elenco
-    # da sé anche dopo la rilettura). Le voci rimandate hanno i livelli di Texteract.
-    voluti = livelli_voluti(base, locale, remoto)
-    # con l'elenco che non parte da 1 i livelli non si rifanno (avviso nella pagina): non c'è niente da riprovare
-    livelli_ok = [v['level'] for v in remoto] == voluti or bool(livelli_diversi)
+        doc = api.get(doc_id)
+        remoto = leggi(doc)
+    # i livelli del Doc sono quelli voluti? Se no il giro dopo riprova (Docs può rifare l'elenco da sé anche dopo la rilettura)
+    voluti = livelli if len(livelli) == len(remoto) else livelli_voluti(base, locale, remoto, prima, imponi, note_base, altri)
+    livelli_ok = [v['level'] for v in remoto] == voluti
+    if not livelli_ok and not rifai_elenco:
+        livelli_diversi = [v['title'] for v, l in zip(remoto, voluti) if v['level'] != l]
     voci_t = base_dopo(base_prima, locale, prima, mandate, [dict(v, level=l) for v, l in zip(remoto, voluti)])
+    liv_base = {v['key']: v['level'] for v in voci_t}
+    altri_ora = {v['key']: l for v, l in zip(remoto, voluti) if liv_base.get(v['key'], l) != l}
     if corpo or note:
         rt = intestazione(doc)
         t_rem = rt['text'] if rt else ''
@@ -922,7 +1073,7 @@ def sincronizza(api, doc_id, base, locale, titoli=('', '', ''), abstracts=(None,
         a_rem = za['text'] if za else ''
     ris = {'voci': voci_t, 'livelli_ok': livelli_ok, 'scritto': scritto, 'sostituiti': sostituiti, 'bloccati': bloccati,
            'titolo': t_rem if pari_t else None, 'abstract': a_rem if pari_a else None, 'inizi': inizi(doc),
-           'livelli_diversi': livelli_diversi}
+           'livelli_diversi': livelli_diversi, 'altri': altri_ora, 'titoloDoc': doc.get('title'), 'rev': revisione_doc(doc)}
     if appunti is not None:          # (base, testo dello Scratchpad): la scheda è un'altra, gli indici non si toccano
         ga = giro_appunti(api, doc_id, doc, appunti[0], appunti[1])
         ris['appunti'] = ga['appunti']
@@ -952,16 +1103,21 @@ def manda(api, st, proj):
     fermo = 'titolo' in st and l['titolo'] == st.get('titolo_loc', st['titolo']) and 'abstract' in st and \
         norma_abstract(l['abstract']) == norma_abstract(st.get('abstract_loc', st['abstract'])) and \
         l['appunti'] == (st.get('appunti') or '') and not st.get('vuote_chiavi') and st.get('livelli_ok', True) and \
-        not st.get('verifica') and len(l['voci']) == len(st['base']) and all(_uguale(v, b) for v, b in zip(l['voci'], st['base']))
+        not st.get('verifica') and not st.get('imponi') and len(l['voci']) == len(st['base']) and all(_uguale(v, b) for v, b in zip(l['voci'], st['base']))
     if fermo:                                    # niente da mandare: il Doc non si legge nemmeno
         return None, {'scritto': 0}
+    st = dict(st)
     res = sincronizza(api, st['docId'], st['base'], l['voci'], (st.get('titolo', ''), l['titolo'], st.get('titolo_loc')),
                       (st.get('abstract'), l['abstract'], st.get('abstract_loc')), (st.get('appunti'), l['appunti']),
-                      (st.get('vuote_chiavi'), st.get('vuote_rev')), rifai_elenco=st.get('tentativi_livelli', 0) < 3)
+                      (st.get('vuote_chiavi'), st.get('vuote_rev')), rifai_elenco=st.get('tentativi_livelli', 0) < 3,
+                      imponi=bool(st.get('imponi') or st.get('verifica') or not st.get('livelli_ok', True)), altri=st.get('altri_livelli'))
+    st.pop('imponi', None)
     st = dict(st, base=_solo_base(res['voci']), ora=datetime.now().isoformat(timespec='seconds'), versione=api.versione(st['docId']))
     st['vuote_chiavi'], st['vuote_rev'] = (res.get('vuote') or (None, None))
     st['livelli_ok'] = res['livelli_ok']         # livelli del Doc da rifare al giro dopo; al terzo tentativo fallito si smette e si avvisa
     st['tentativi_livelli'] = 0 if st['livelli_ok'] else st.get('tentativi_livelli', 0) + 1
+    st['altri_livelli'] = res['altri']
+    st['titoloDoc'], st['rev'] = res['titoloDoc'] or st.get('titoloDoc'), res['rev']
     st['verifica'] = bool(res['scritto'])        # dopo un giro che ha scritto, il giro dopo rilegge tutto il Doc (Docs rifà l'elenco da sé)
     if res['titolo'] is not None:
         st['titolo'], st['titolo_loc'] = res['titolo'], l['titolo']
@@ -980,6 +1136,7 @@ def novita(api, st, proj):
     ancora mandato resta com'è: una sezione, il titolo o l'Abstract cambiati qui non si prendono mai dal Doc."""
     l = _stato_locale(st, proj)
     doc = api.get(st['docId'])
+    api.titolo_doc = doc.get('title')            # il nome attuale del Google Doc, per l'elenco dei testi
     remoto = leggi(doc)
     if not remoto and l['voci']:
         return None                              # Doc vuoto o illeggibile: mai svuotare un testo
@@ -999,11 +1156,17 @@ def novita(api, st, proj):
     con_titolo = [x for x in file if ' '.join(str(x['s'].get('title', '')).split())]
     blocco = lambda t: [{'title': '', 'text': t, 'collapsed': False, 'status': '', 'notes': []}] if t else []
     via, cambiate = set(), False
+    da_se = bool(st.get('verifica')) and st.get('rev') == revisione_doc(doc)
+    prendi = lambda k, lv: not st.get('imponi') and (not da_se or (st.get('altri_livelli') or {}).get(k) == lv)
     for j, (x, v) in enumerate(zip(con_titolo, l['voci'])):
         b = base[m[j]] if m[j] is not None else None
         if b is None:
             continue
         x['key'], r = b['key'], rem.get(b['key'])
+        # livello cambiato nel Doc e non qui. Se nessuno ha toccato il Doc dopo le nostre scritture è Docs che ha rifatto
+        # l'elenco da sé: lo rimette a posto il giro, non si prende
+        if r and v['level'] == b['level'] != r['level'] and prendi(b['key'], r['level']):
+            x['level'] = r['level']; cambiate = True
         if not _intatta(v, b):
             continue                             # cambiata qui: resta quella di Texteract
         if r is None:
@@ -1024,6 +1187,20 @@ def novita(api, st, proj):
             qui.add(r['key']); cambiate = True
         if r['key'] in qui:
             sopra = r['key']
+    # ordine cambiato nel Doc e non qui: ogni sezione porta con sé quelle senza titolo che la seguono
+    ord_doc = [r['key'] for r in remoto if r['key'] in qui]
+    ord_qui = [x['key'] for x in file if x['key']]
+    if ord_qui != ord_doc and sorted(ord_qui) == sorted(ord_doc) and [i for i in m if i is not None] == sorted(i for i in m if i is not None) \
+            and all(i is not None for i in m):
+        testa, gruppi = [], {}
+        for x in file:
+            if x['key']:
+                g = gruppi[x['key']] = [x]
+            elif gruppi:
+                g.append(x)
+            else:
+                testa.append(x)
+        file = testa + [x for k in ord_doc for x in gruppi[k]]; cambiate = True
     out = dict(proj)
     if cambiate:
         secs, pila = [], []
