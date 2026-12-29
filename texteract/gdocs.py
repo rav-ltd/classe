@@ -773,11 +773,13 @@ def riconcilia(base, locale, remoto):
     nel Doc e si è fermato prima di salvare la base; il giro dopo le ha rimandate, doppioni, e le ha prese per modifiche del Doc).
     Una voce del Doc che la base non conosce e che ha il titolo di una voce che Texteract sta per mandare come nuova si
     considera già scritta, con il testo che ha nel Doc (se il giro si è fermato prima della nota, il giro dopo la scrive). La base solo cresce: le cancellazioni fatte nel Doc restano tali."""
-    noti = {b['key'] for b in base}
+    noti, nel_doc = {b['key'] for b in base}, {r['key'] for r in remoto}
     m = allinea(base, locale)
     libere = {}
     for j, i in enumerate(m):
-        if i is None:
+        # anche la voce che prende il posto di una sparita dal Doc: una voce senza nota si riconosce dal titolo, e rinominarla nel Doc
+        # o darle una nota le cambia chiave (29/12: tre titoli di RAV cambiati nel Doc, presi qui e riscritti doppi)
+        if i is None or (base[i]['key'] not in nel_doc and not _intatta(locale[j], base[i])):
             libere.setdefault(locale[j]['title'], []).append(j)
     aggiunte = {}
     for k, r in enumerate(remoto):
@@ -1150,14 +1152,15 @@ def manda(api, st, proj):
 def novita(api, st, proj):
     """Doc → Texteract, solo all'apertura di un testo (RAV, 28/12). Legge e non scrive nulla, né nel Doc né nello stato.
 
-    Restituisce il progetto con ciò che è cambiato nel Doc dall'ultimo giro, o None. Ciò che Texteract ha cambiato e non ha
+    Restituisce (progetto con ciò che è cambiato nel Doc dall'ultimo giro, stato da ricordare se la pagina lo prende), o (None, None).
+    I due vanno salvati insieme: con il testo nuovo e la base vecchia il giro dopo prenderebbe le novità del Doc per modifiche di qui. Ciò che Texteract ha cambiato e non ha
     ancora mandato resta com'è: una sezione, il titolo o l'Abstract cambiati qui non si prendono mai dal Doc."""
     l = _stato_locale(st, proj)
     doc = api.get(st['docId'])
     api.titolo_doc = doc.get('title')            # il nome attuale del Google Doc, per l'elenco dei testi
     remoto = leggi(doc)
     if not remoto and l['voci']:
-        return None                              # Doc vuoto o illeggibile: mai svuotare un testo
+        return None, None                        # Doc vuoto o illeggibile: mai svuotare un testo
     base = riconcilia(st['base'], l['voci'], remoto)
     rem, note = {v['key']: v for v in remoto}, {b['key'] for b in base}
     m = allinea(base, l['voci'])
@@ -1174,6 +1177,7 @@ def novita(api, st, proj):
     con_titolo = [x for x in file if ' '.join(str(x['s'].get('title', '')).split())]
     blocco = lambda t: [{'title': '', 'text': t, 'collapsed': False, 'status': '', 'notes': []}] if t else []
     via, cambiate = set(), False
+    prese, tenute = {}, {b['key']: b for b in base}      # la base nuova: voci prese dal Doc, voci che restano com'erano
     da_se = bool(st.get('verifica')) and st.get('rev') == revisione_doc(doc)
     prendi = lambda k, lv: not st.get('imponi') and (not da_se or (st.get('altri_livelli') or {}).get(k) == lv)
     for j, (x, v) in enumerate(zip(con_titolo, l['voci'])):
@@ -1185,16 +1189,19 @@ def novita(api, st, proj):
         # l'elenco da sé: lo rimette a posto il giro, non si prende
         if r and v['level'] == b['level'] != r['level'] and prendi(b['key'], r['level']):
             x['level'] = r['level']; cambiate = True
+            b = tenute[b['key']] = dict(b, level=r['level'])
         if not _intatta(v, b):
             continue                             # cambiata qui: resta quella di Texteract
         if r is None:
             via.add(id(x)); cambiate = True      # tolta nel Doc, intatta qui
+            del tenute[b['key']]
         elif not _uguale_doc(r, b) and not _uguale_doc(r, v):
             if r['title'] == b['title'] and not r['text']:
                 continue                         # la nota è vuota nel Doc: qui resta
             x['s']['title'] = r['title']; cambiate = True
             if r['text'] and r['text'] != b['text']:
                 x['s']['blocks'] = blocco(r['text'])
+            prese[b['key']] = dict(r, level=b['level'])
     file = [x for x in file if id(x) not in via]
     ripresa = {b['key'] for i, b in enumerate(base) if i not in usate and b['key'] in rem and not _uguale_doc(rem[b['key']], b)}
     qui, sopra = {x['key'] for x in file if x['key']}, None
@@ -1203,6 +1210,7 @@ def novita(api, st, proj):
             pos = next((n for n, x in enumerate(file) if x['key'] == sopra), -1)
             file.insert(pos + 1, {'level': r['level'], 'key': r['key'], 's': {'title': r['title'], 'colore': '', 'blocks': blocco(r['text'])}})
             qui.add(r['key']); cambiate = True
+            prese[r['key']] = dict(r)
         if r['key'] in qui:
             sopra = r['key']
     # ordine cambiato nel Doc e non qui: ogni sezione porta con sé quelle senza titolo che la seguono
@@ -1227,20 +1235,32 @@ def novita(api, st, proj):
             del pila[min(x['level'], len(pila)):]
             (pila[-1]['sections'] if pila else secs).append(n); pila.append(n)
         out['sections'] = secs
+    # base nuova, nell'ordine del Doc; ciò che nel Doc non c'è più ma qui è cambiato resta dopo la voce che lo precedeva
+    nuova = [prese.get(r['key']) or tenute[r['key']] for r in remoto if r['key'] in prese or r['key'] in tenute]
+    for n, b in enumerate(base):
+        if b['key'] in tenute and b['key'] not in rem:
+            pos = {x['key']: q for q, x in enumerate(nuova)}
+            sopra = [pos[x['key']] for x in base[:n] if x['key'] in pos]
+            nuova.insert(sopra[-1] + 1 if sopra else 0, b)
+    chiavi = [x['key'] for x in file if ' '.join(str(x['s'].get('title', '')).split())]
+    for k, v in zip(chiavi, voci_da_progetto(out)):
+        if k in prese and v['text'] != prese[k]['text']:
+            prese[k]['tl'] = v['text']
+    st = dict(st, base=_solo_base(nuova), titoloDoc=doc.get('title') or st.get('titoloDoc'))
     altro = False
     rt, za = intestazione(doc), zona_abstract(doc)
     t_rem, a_rem = (rt['text'] if rt else ''), (za['text'] if za else '')
     if t_rem.strip() and t_rem != st.get('titolo') and t_rem != l['titolo'] and l['titolo'] == st.get('titolo_loc', st.get('titolo')):
-        out['titolo'] = t_rem; altro = True
+        out['titolo'] = st['titolo'] = st['titolo_loc'] = t_rem; altro = True
     # una parte vuota nel Doc non svuota mai quella di qui (28/12): può essere una lettura mancata, e il testo vale di più
     if a_rem.strip() and a_rem != (st.get('abstract') or '') and norma_abstract(a_rem) != norma_abstract(l['abstract']) and \
             norma_abstract(l['abstract']) == norma_abstract(st.get('abstract_loc', st.get('abstract'))):
-        out['abstract'] = a_rem; altro = True
+        out['abstract'] = st['abstract'] = st['abstract_loc'] = a_rem; altro = True
     sa = scheda_appunti(doc)
     p_rem = sa['text'] if sa else ''
     if p_rem.strip() and p_rem != (st.get('appunti') or '') and p_rem != l['appunti'] and l['appunti'] == (st.get('appunti') or ''):
-        out['appunti'] = p_rem; altro = True
+        out['appunti'] = st['appunti'] = p_rem; altro = True
     i_rem, i_loc = inizi(doc), proj.get('inizi') or [1, 1, 1, 1]
     if remoto and i_rem != st.get('inizi', i_loc) and i_rem != i_loc:
-        out['inizi'] = i_rem; altro = True
-    return out if cambiate or altro else None
+        out['inizi'] = st['inizi'] = i_rem; altro = True
+    return (out, st) if cambiate or altro else (None, None)

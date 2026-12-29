@@ -662,12 +662,21 @@
         const r = JSON.parse(await py('apri', await tok(), JSON.stringify(c.dati.gdocs), JSON.stringify(c.dati.project || {}), JSON.stringify(di), JSON.stringify(x.extra || null)));
         if (r.offline || r.errore) return r;
         if (r.titolo) { const y = mLeggi(name); y.dati.title = r.titolo; y.dati.gdocs.titoloDoc = r.titolo; mScrivi(name, y); if (cache[name]) cache[name].dati = y.dati; }
-        if (r.project) { extraVisti[name] = di; await copia(name, "prima dell'aggiornamento dal Doc", c.dati); }
+        delete proposte[name];
+        if (r.project) { extraVisti[name] = di; proposte[name] = { project: r.project, stato: r.stato, prima: JSON.stringify(c.dati.gdocs.base) }; await copia(name, "prima dell'aggiornamento dal Doc", c.dati); }
         return { project: r.project || null, titolo: r.titolo };
       } catch (e) { return /offline/.test(e.message) ? { offline: true } : { errore: e.message }; }
     },
     async docPreso(name) {              // la pagina ha preso ciò che docApri proponeva: gli extra dell'altro dispositivo sono anche i suoi
-      const x = mLeggi(name); if (x && name in extraVisti) { x.extra = extraVisti[name]; delete extraVisti[name]; mScrivi(name, x); }
+      const x = mLeggi(name), p = proposte[name]; delete proposte[name];
+      if (!x || !(name in extraVisti)) return true;
+      x.extra = extraVisti[name]; delete extraVisti[name];
+      // testo e base si salvano insieme (29/12): con la base vecchia il giro dopo rimandava al Doc, come nuovi, i titoli appena
+      // presi, e nascevano i doppioni. Se un giro è passato in mezzo ci pensa riconcilia (gdocs.py)
+      if (p && p.stato && JSON.stringify(x.dati.gdocs.base) === p.prima) {
+        x.dati = { ...x.dati, project: p.project, gdocs: p.stato }; if (cache[name]) cache[name].dati = x.dati;
+      }
+      mScrivi(name, x);
       return true;
     },
     async accedi() {                    // dal tocco su «Update from the Google Doc»
@@ -814,7 +823,7 @@
   API.passaAGoogle = () => { localStorage.setItem(LS('modo'), 'google'); location.reload(); };
   API.modo = () => modo;
 
-  const extraVisti = {}, SENZA_NOME = new Set(['create', 'accessoDoc', 'apriDaLink']);
+  const extraVisti = {}, proposte = {}, SENZA_NOME = new Set(['create', 'accessoDoc', 'apriDaLink']);
   window.TEXWEB = {
     API,
     async chiama(fn, args) {

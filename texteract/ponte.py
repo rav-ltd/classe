@@ -153,13 +153,13 @@ def giro(token, st_json, proj_json, prima_json='null'):
 def apri(token, st_json, proj_json, extra_json='null', prima_json='null'):
     """Come api_docApri: il testo con le novità del Doc e degli extra, o None; e il nome attuale del Google Doc."""
     def fai(st, proj):
-        nuovo = gdocs.novita(API, st, proj)
+        nuovo, stato = gdocs.novita(API, st, proj)
         ex, prima = json.loads(extra_json), json.loads(prima_json)
         if ex and ex != prima:
             con = gdocs.con_extra(nuovo or proj, ex, prima)
             if con != (nuovo or proj):
                 nuovo = con
-        return {'project': nuovo, 'titolo': getattr(API, 'titolo_doc', None)}
+        return {'project': nuovo, 'stato': stato, 'titolo': getattr(API, 'titolo_doc', None)}
     return _giro(token, st_json, proj_json, fai)
 
 
