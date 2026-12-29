@@ -496,6 +496,24 @@ def togli_doppioni(project):
     di RAV). Di due sezioni con lo stesso titolo nella stessa parte, senza testo né sottosezioni, resta la più interna."""
     project = copy.deepcopy(project)
     n = 0
+
+    def accosta(ss):
+        """Un doppione vuoto con delle sottosezioni, subito dopo la parte in cui la copia giusta è l'ultima: le sue
+        sottosezioni passano a quella parte (29/12: H2 e H3 di RAV; senza, restavano due titoli doppi nel Doc)."""
+        nonlocal n
+        k = 1
+        while k < len(ss):
+            x, prima = ss[k], ss[k - 1].get('sections') or []
+            u = prima[-1] if prima else None
+            t = ' '.join(str(x.get('title', '')).split())
+            if (t and u and x.get('sections') and t == ' '.join(str(u.get('title', '')).split()) and not u.get('sections')
+                    and not _testo_blocchi(x.get('blocks') or []) and not _testo_blocchi(u.get('blocks') or [])):
+                prima += x['sections']; del ss[k]; n += 1
+            else:
+                k += 1
+        for x in ss:
+            accosta(x.get('sections') or [])
+    accosta(project.get('sections') or [])
     for parte in project.get('sections') or []:
         visti = {}
 
